@@ -13,7 +13,7 @@ A lightweight VS Code extension that adds native **Branches** and **Stashes** vi
 - Native multi-file stash diffs when supported by the installed VS Code Git extension, with a read-only patch fallback.
 - Stash apply, pop, and identity-checked deletion.
 - Multi-selection and bulk deletion across repositories.
-- Repository grouping, Git API state refresh, and `.git` filesystem watchers.
+- Repository grouping when multiple repositories are open (no repository accordion for a single repository), Git API state refresh, and `.git` filesystem watchers.
 
 Remote branches are read-only. Remote deletion and stash creation are intentionally not included.
 Merge and rebase require confirmation, are blocked while the index has unresolved conflicts, and never automatically abort or reset an operation.
