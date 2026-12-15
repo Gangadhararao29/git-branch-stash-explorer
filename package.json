@@ -1,0 +1,100 @@
+{
+  "name": "git-branch-stash-explorer",
+  "displayName": "Git Branch & Stash Explorer",
+  "description": "Native Source Control views for browsing Git branches and stashes across repositories.",
+  "version": "0.1.0",
+  "publisher": "your-publisher-id",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "SCM"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/src/extension.js",
+  "contributes": {
+    "views": {
+      "scm": [
+        {
+          "id": "branchExplorer",
+          "name": "Branches"
+        },
+        {
+          "id": "stashExplorer",
+          "name": "Stashes"
+        }
+      ]
+    },
+    "commands": [
+      { "command": "branchStashExplorer.refreshBranches", "title": "Refresh Branches", "icon": "$(refresh)" },
+      { "command": "branchStashExplorer.filterBranches", "title": "Filter Branches", "icon": "$(search)" },
+      { "command": "branchStashExplorer.fetchRepository", "title": "Fetch Repository", "icon": "$(cloud-download)" },
+      { "command": "branchStashExplorer.refreshStashes", "title": "Refresh Stashes", "icon": "$(refresh)" },
+      { "command": "branchStashExplorer.checkoutBranch", "title": "Checkout Branch", "icon": "$(git-branch)" },
+      { "command": "branchStashExplorer.fetchBranch", "title": "Fetch Branch", "icon": "$(cloud-download)" },
+      { "command": "branchStashExplorer.pullBranch", "title": "Pull Branch", "icon": "$(arrow-down)" },
+      { "command": "branchStashExplorer.mergeBranch", "title": "Merge Branch", "icon": "$(git-merge)" },
+      { "command": "branchStashExplorer.rebaseBranch", "title": "Rebase Branch", "icon": "$(git-branch)" },
+      { "command": "branchStashExplorer.compareBranch", "title": "Compare Branch", "icon": "$(compare-changes)" },
+      { "command": "branchStashExplorer.renameBranch", "title": "Rename Branch", "icon": "$(edit)" },
+      { "command": "branchStashExplorer.createBranch", "title": "Create Branch", "icon": "$(add)" },
+      { "command": "branchStashExplorer.deleteBranch", "title": "Delete Branch", "icon": "$(trash)" },
+      { "command": "branchStashExplorer.deleteSelectedBranches", "title": "Delete Selected Branches", "icon": "$(trash)" },
+      { "command": "branchStashExplorer.forceDeleteBranch", "title": "Force Delete Branch", "icon": "$(warning)" },
+      { "command": "branchStashExplorer.copyBranchName", "title": "Copy Branch Name", "icon": "$(copy)" },
+      { "command": "branchStashExplorer.applyStash", "title": "Apply Stash", "icon": "$(play)" },
+      { "command": "branchStashExplorer.popStash", "title": "Pop Stash", "icon": "$(arrow-down)" },
+      { "command": "branchStashExplorer.deleteStash", "title": "Delete Stash", "icon": "$(trash)" },
+      { "command": "branchStashExplorer.deleteSelectedStashes", "title": "Delete Selected Stashes", "icon": "$(trash)" },
+      { "command": "branchStashExplorer.viewStashChanges", "title": "View Stash Changes", "icon": "$(diff)" }
+    ],
+    "menus": {
+      "view/title": [
+        { "command": "branchStashExplorer.refreshBranches", "when": "view == branchExplorer", "group": "navigation" },
+        { "command": "branchStashExplorer.filterBranches", "when": "view == branchExplorer", "group": "navigation" },
+        { "command": "branchStashExplorer.fetchRepository", "when": "view == branchExplorer", "group": "navigation" },
+        { "command": "branchStashExplorer.createBranch", "when": "view == branchExplorer", "group": "navigation" },
+        { "command": "branchStashExplorer.deleteSelectedBranches", "when": "view == branchExplorer", "group": "navigation" },
+        { "command": "branchStashExplorer.refreshStashes", "when": "view == stashExplorer", "group": "navigation" },
+        { "command": "branchStashExplorer.deleteSelectedStashes", "when": "view == stashExplorer", "group": "navigation" }
+      ],
+      "view/item/context": [
+        { "command": "branchStashExplorer.checkoutBranch", "when": "view == branchExplorer && (viewItem == branchRemote || viewItem == branchLocal || viewItem == branchLocalTracked || viewItem == branchCurrent || viewItem == branchCurrentTracked)", "group": "inline@1" },
+        { "command": "branchStashExplorer.fetchBranch", "when": "view == branchExplorer && (viewItem == branchRemote || viewItem == branchLocal || viewItem == branchLocalTracked || viewItem == branchCurrent || viewItem == branchCurrentTracked)", "group": "branch@1" },
+        { "command": "branchStashExplorer.pullBranch", "when": "view == branchExplorer && viewItem == branchCurrentTracked", "group": "branch@2" },
+        { "command": "branchStashExplorer.mergeBranch", "when": "view == branchExplorer && (viewItem == branchLocal || viewItem == branchLocalTracked || viewItem == branchRemote)", "group": "branch@3" },
+        { "command": "branchStashExplorer.rebaseBranch", "when": "view == branchExplorer && (viewItem == branchLocal || viewItem == branchLocalTracked || viewItem == branchRemote)", "group": "branch@4" },
+        { "command": "branchStashExplorer.compareBranch", "when": "view == branchExplorer && (viewItem == branchLocal || viewItem == branchLocalTracked || viewItem == branchRemote)", "group": "branch@5" },
+        { "command": "branchStashExplorer.renameBranch", "when": "view == branchExplorer && (viewItem == branchLocal || viewItem == branchLocalTracked || viewItem == branchCurrent || viewItem == branchCurrentTracked)", "group": "branch@6" },
+        { "command": "branchStashExplorer.deleteBranch", "when": "view == branchExplorer && (viewItem == branchLocal || viewItem == branchLocalTracked)", "group": "branch@7" },
+        { "command": "branchStashExplorer.forceDeleteBranch", "when": "view == branchExplorer && (viewItem == branchLocal || viewItem == branchLocalTracked)", "group": "branch@8" },
+        { "command": "branchStashExplorer.copyBranchName", "when": "view == branchExplorer && (viewItem == branchRemote || viewItem == branchLocal || viewItem == branchLocalTracked || viewItem == branchCurrent || viewItem == branchCurrentTracked)", "group": "branch@9" },
+        { "command": "branchStashExplorer.deleteSelectedBranches", "when": "view == branchExplorer && (viewItem == branchLocal || viewItem == branchLocalTracked)", "group": "branch@10" },
+        { "command": "branchStashExplorer.applyStash", "when": "view == stashExplorer && viewItem == stash", "group": "stash@1" },
+        { "command": "branchStashExplorer.popStash", "when": "view == stashExplorer && viewItem == stash", "group": "stash@2" },
+        { "command": "branchStashExplorer.viewStashChanges", "when": "view == stashExplorer && viewItem == stash", "group": "stash@3" },
+        { "command": "branchStashExplorer.deleteStash", "when": "view == stashExplorer && viewItem == stash", "group": "stash@4" },
+        { "command": "branchStashExplorer.deleteSelectedStashes", "when": "view == stashExplorer && viewItem == stash", "group": "stash@5" }
+      ]
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "vscode:prepublish": "npm run compile",
+    "test": "npm run compile && mocha --ui tdd --timeout 30000 out/test/branchService.test.js out/test/stashService.test.js",
+    "vscode-test": "npm run compile && node ./out/test/runTest.js",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^20.17.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/test-electron": "^2.5.2",
+    "mocha": "^12.0.3",
+    "typescript": "^5.7.3"
+  }
+}
