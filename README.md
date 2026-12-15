@@ -35,7 +35,7 @@ Click a stash or choose **View Stash Changes** to review its files together in o
 - `npm run vscode-test` runs tests in a VS Code Extension Host.
 - Run `npx @vscode/vsce package` or `npm run package` to create a VSIX. Packaging compiles the extension first.
 
-Before publishing, replace `your-publisher-id` in `package.json` with the publisher ID from https://marketplace.visualstudio.com/manage, then package the extension again. The publisher ID is embedded in the VSIX.
+Before publishing, replace `ChanduGangadhararao` in `package.json` with the publisher ID from https://marketplace.visualstudio.com/manage, then package the extension again. The publisher ID is embedded in the VSIX.
 
 ## Safety notes
 
