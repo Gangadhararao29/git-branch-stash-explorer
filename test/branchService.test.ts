@@ -50,6 +50,22 @@ suite('Branch parsing', () => {
     }
   });
 
+  test('checks out a remote branch as a local tracking branch', async () => {
+    const root = createTemporaryRepository();
+    try {
+      git(root, ['remote', 'add', 'origin', 'https://example.invalid/repository.git']);
+      git(root, ['update-ref', 'refs/remotes/origin/feature/remote', 'HEAD']);
+      const service = new BranchService();
+      const remote = (await service.list(root)).find((branch) => branch.name === 'origin/feature/remote');
+      assert.ok(remote);
+      await service.checkout(root, remote);
+      assert.strictEqual(git(root, ['branch', '--show-current']), 'feature/remote');
+      assert.strictEqual(git(root, ['rev-parse', '--abbrev-ref', '@{upstream}']), 'origin/feature/remote');
+    } finally {
+      removeTemporaryRepository(root);
+    }
+  });
+
   test('protects the current branch and requires force for unmerged branches', async () => {
     const root = createTemporaryRepository();
     try {
@@ -166,7 +182,7 @@ suite('Branch parsing', () => {
       git(root, ['commit', '-qm', 'target change']);
       const targetHash = git(root, ['rev-parse', 'HEAD']);
 
-      git(root, ['checkout', '-b', 'feature/current']);
+      git(root, ['checkout', '-b', 'feature/current', base]);
       fs.writeFileSync(path.join(root, 'current.txt'), 'current change\n');
       git(root, ['add', 'current.txt']);
       git(root, ['commit', '-qm', 'current change']);
@@ -178,7 +194,7 @@ suite('Branch parsing', () => {
       assert.strictEqual(git(root, ['branch', '--show-current']), 'feature/current');
       assert.strictEqual(git(root, ['merge-base', '--is-ancestor', targetHash, 'HEAD']), '');
       assert.strictEqual(fs.readFileSync(path.join(root, 'target.txt'), 'utf8').replace(/\r\n/g, '\n'), 'target change\n');
-      assert.strictEqual(fs.readFileSync(path.join(root, 'current.txt'), 'utf8'), 'current change\n');
+      assert.strictEqual(fs.readFileSync(path.join(root, 'current.txt'), 'utf8').replace(/\r\n/g, '\n'), 'current change\n');
     } finally {
       removeTemporaryRepository(root);
     }

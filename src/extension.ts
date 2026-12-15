@@ -12,9 +12,12 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function unique<T>(items: readonly T[], key: (item: T) => string): T[] {
+function contextItems<T>(argument: T | undefined, selection: readonly T[], key: (item: T) => string): T[] {
+  if (argument !== undefined && !selection.some((item) => key(item) === key(argument))) {
+    return [argument];
+  }
   const seen = new Set<string>();
-  return items.filter((item) => {
+  return selection.filter((item) => {
     const id = key(item);
     if (seen.has(id)) { return false; }
     seen.add(id);
@@ -113,11 +116,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   branchProvider.setRepositories([...repositories.keys()]);
   stashProvider.setRepositories([...repositories.keys()]);
 
-  const branchItems = (argument: unknown, selection: readonly unknown[]) => {
-    const items = selection.filter((item): item is BranchItem => item instanceof BranchItem);
-    if (argument instanceof BranchItem) { items.push(argument); }
-    return unique(items, (item) => `${item.repositoryPath}\0${item.branch.name}`);
-  };
+  const branchItems = (argument: unknown, selection: readonly unknown[]) => contextItems(
+    argument instanceof BranchItem ? argument : undefined,
+    selection.filter((item): item is BranchItem => item instanceof BranchItem),
+    (item) => `${item.repositoryPath}\0${item.branch.isRemote}\0${item.branch.name}`
+  );
+
+  const stashItems = (argument: unknown, selection: readonly unknown[]) => contextItems(
+    argument instanceof StashItem ? argument : undefined,
+    selection.filter((item): item is StashItem => item instanceof StashItem),
+    (item) => `${item.repositoryPath}\0${item.stash.hash}`
+  );
 
   const selectedBranch = (argument: unknown, selection: readonly unknown[]): BranchItem | undefined => {
     if (argument instanceof BranchItem) { return argument; }
@@ -146,21 +155,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     return choice?.value;
   };
 
-  const stashItems = (argument: unknown, selection: readonly unknown[]) => {
-    const items = selection.filter((item): item is StashItem => item instanceof StashItem);
-    if (argument instanceof StashItem) { items.push(argument); }
-    return unique(items, (item) => `${item.repositoryPath}\0${item.stash.hash}`);
-  };
-
-  const updateViews = (repositoryPath?: string) => {
-    branchService.invalidate(repositoryPath);
-    branchProvider.refresh();
-    stashProvider.refresh();
-  };
   const refreshBranches = (repositoryPath?: string) => {
     branchService.invalidate(repositoryPath);
     branchProvider.refresh();
   };
+  const updateViews = (repositoryPath?: string) => {
+    refreshBranches(repositoryPath);
+    stashProvider.refresh();
+  };
+  const setBranchFilter = async (value: string) => {
+    branchProvider.setFilter(value);
+    const filter = branchProvider.filter;
+    branchView.message = filter ? `Filter: ${filter}` : undefined;
+    await vscode.commands.executeCommand('setContext', 'branchStashExplorer.branchFilterActive', Boolean(filter));
+  };
+  await vscode.commands.executeCommand('setContext', 'branchStashExplorer.branchFilterActive', false);
 
   context.subscriptions.push(
     vscode.commands.registerCommand('branchStashExplorer.refreshBranches', () => refreshBranches()),
@@ -170,8 +179,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         placeHolder: 'Leave empty to show all branches',
         value: branchProvider.filter
       });
-      if (filter !== undefined) { branchProvider.setFilter(filter); }
+      if (filter !== undefined) { await setBranchFilter(filter); }
     }),
+    vscode.commands.registerCommand('branchStashExplorer.clearBranchFilter', () => setBranchFilter('')),
     vscode.commands.registerCommand('branchStashExplorer.fetchRepository', async () => {
       const root = await chooseRepository('Choose a repository to fetch');
       if (!root) { return; }
@@ -198,14 +208,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }
     }),
     vscode.commands.registerCommand('branchStashExplorer.checkoutBranch', async (argument: unknown) => {
-      const items = branchItems(argument, branchView.selection);
-      for (const item of items) {
-        try {
-          await branchService.checkout(item.repositoryPath, item.branch);
-          updateViews(item.repositoryPath);
-        } catch (error) {
-          await vscode.window.showErrorMessage(`Could not checkout ${item.branch.name}: ${messageOf(error)}`);
-        }
+      const item = selectedBranch(argument, branchView.selection);
+      if (!item) {
+        await vscode.window.showInformationMessage('Select one branch to check out.');
+        return;
+      }
+      try {
+        await branchService.checkout(item.repositoryPath, item.branch);
+        updateViews(item.repositoryPath);
+      } catch (error) {
+        await vscode.window.showErrorMessage(`Could not checkout ${item.branch.name}: ${messageOf(error)}`);
       }
     }),
     vscode.commands.registerCommand('branchStashExplorer.fetchBranch', async (argument: unknown) => {
@@ -329,12 +341,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }
     }),
     vscode.commands.registerCommand('branchStashExplorer.deleteBranch', async (argument: unknown) => {
-      const items = branchItems(argument, branchView.selection);
-      if (items.length !== 1) {
+      const item = selectedBranch(argument, branchView.selection);
+      if (!item) {
         await vscode.window.showInformationMessage('Select one local branch to delete.');
         return;
       }
-      const item = items[0];
       if (item.branch.isRemote || item.branch.isCurrent) {
         await vscode.window.showErrorMessage('Remote branches and the currently checked-out branch cannot be deleted.');
         return;
@@ -353,32 +364,35 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         await vscode.window.showErrorMessage(`Could not delete ${item.branch.name}: ${messageOf(error)}`);
       }
     }),
-    vscode.commands.registerCommand('branchStashExplorer.deleteSelectedBranches', async (argument: unknown) => {
-      await deleteBranches(branchItems(argument, branchView.selection), false);
+    vscode.commands.registerCommand('branchStashExplorer.deleteSelectedBranches', async (argument: unknown, selection?: readonly unknown[]) => {
+      await deleteBranches(branchItems(argument, selection ?? branchView.selection), false);
     }),
-    vscode.commands.registerCommand('branchStashExplorer.forceDeleteBranch', async (argument: unknown) => {
-      await deleteBranches(branchItems(argument, branchView.selection), true);
+    vscode.commands.registerCommand('branchStashExplorer.forceDeleteBranch', async (argument: unknown, selection?: readonly unknown[]) => {
+      await deleteBranches(branchItems(argument, selection ?? branchView.selection), true);
     }),
     vscode.commands.registerCommand('branchStashExplorer.copyBranchName', async (argument: unknown) => {
-      const items = branchItems(argument, branchView.selection);
-      if (items.length !== 1) { return; }
-      await vscode.env.clipboard.writeText(items[0].branch.name);
-      await vscode.window.showInformationMessage(`Copied ${items[0].branch.name}.`);
+      const item = selectedBranch(argument, branchView.selection);
+      if (!item) {
+        await vscode.window.showInformationMessage('Select one branch to copy its name.');
+        return;
+      }
+      await vscode.env.clipboard.writeText(item.branch.name);
+      await vscode.window.showInformationMessage(`Copied ${item.branch.name}.`);
     }),
     vscode.commands.registerCommand('branchStashExplorer.applyStash', async (argument: unknown) => {
       const item = selectedStash(argument, stashView.selection);
-      if (item) { await runStashOperation([item], 'apply'); }
+      if (item) { await runStashOperation(item, 'apply'); }
     }),
     vscode.commands.registerCommand('branchStashExplorer.popStash', async (argument: unknown) => {
       const item = selectedStash(argument, stashView.selection);
-      if (item) { await runStashOperation([item], 'pop'); }
+      if (item) { await runStashOperation(item, 'pop'); }
     }),
     vscode.commands.registerCommand('branchStashExplorer.deleteStash', async (argument: unknown) => {
       const item = selectedStash(argument, stashView.selection);
       if (item) { await deleteStashes([item]); }
     }),
-    vscode.commands.registerCommand('branchStashExplorer.deleteSelectedStashes', async (argument: unknown) => {
-      await deleteStashes(stashItems(argument, stashView.selection));
+    vscode.commands.registerCommand('branchStashExplorer.deleteSelectedStashes', async (argument: unknown, selection?: readonly unknown[]) => {
+      await deleteStashes(stashItems(argument, selection ?? stashView.selection));
     }),
     vscode.commands.registerCommand('branchStashExplorer.viewStashChanges', async (argument: unknown) => {
       const item = selectedStash(argument, stashView.selection);
@@ -387,6 +401,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
 
   async function mergeOrRebase(item: BranchItem, operation: 'merge' | 'rebase'): Promise<void> {
+    const action = operation === 'merge' ? 'Merge' : 'Rebase';
     let current: string;
     try {
       current = await branchService.currentBranch(item.repositoryPath);
@@ -404,25 +419,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const confirmation = await vscode.window.showWarningMessage(
       `${direction} in ${path.basename(item.repositoryPath)}?`,
       { modal: true },
-      operation === 'merge' ? 'Merge' : 'Rebase'
+      action
     );
-    if (confirmation !== (operation === 'merge' ? 'Merge' : 'Rebase')) { return; }
+    if (confirmation !== action) { return; }
 
     try {
-      if (operation === 'merge') {
-        await branchService.merge(item.repositoryPath, item.branch, current);
-      } else {
-        await branchService.rebase(item.repositoryPath, item.branch, current);
-      }
+      await branchService[operation](item.repositoryPath, item.branch, current);
       await vscode.window.showInformationMessage(`${operation === 'merge' ? 'Merged' : 'Rebased'} successfully.`);
     } catch (error) {
       const details = messageOf(error);
       if (/conflict|could not apply|unmerged|would be overwritten/i.test(details)) {
         await vscode.window.showWarningMessage(
-          `${operation === 'merge' ? 'Merge' : 'Rebase'} stopped: ${details} No automatic abort or reset was run; resolve the state manually.`
+          `${action} stopped: ${details} No automatic abort or reset was run; resolve the state manually.`
         );
       } else {
-        await vscode.window.showErrorMessage(`${operation === 'merge' ? 'Merge' : 'Rebase'} failed: ${details}`);
+        await vscode.window.showErrorMessage(`${action} failed: ${details}`);
       }
     } finally {
       updateViews(item.repositoryPath);
@@ -466,17 +477,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
   }
 
-  async function runStashOperation(items: StashItem[], operation: 'apply' | 'pop'): Promise<void> {
-    for (const item of items) {
-      try {
-        if (operation === 'apply') {
-          await stashService.apply(item.repositoryPath, item.stash);
-        } else {
-          await stashService.pop(item.repositoryPath, item.stash);
-        }
-      } catch (error) {
-        await vscode.window.showErrorMessage(`Could not ${operation} ${item.stash.ref}: ${messageOf(error)}`);
-      }
+  async function runStashOperation(item: StashItem, operation: 'apply' | 'pop'): Promise<void> {
+    try {
+      await stashService[operation](item.repositoryPath, item.stash);
+    } catch (error) {
+      await vscode.window.showErrorMessage(`Could not ${operation} ${item.stash.ref}: ${messageOf(error)}`);
     }
     stashProvider.refresh();
   }

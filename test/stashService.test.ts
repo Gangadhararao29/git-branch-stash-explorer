@@ -65,4 +65,51 @@ suite('Stash parsing', () => {
       removeTemporaryRepository(root);
     }
   });
+
+  test('shows tracked and untracked changes by identity without changing the working tree', async () => {
+    const root = createTemporaryRepository();
+    try {
+      fs.writeFileSync(path.join(root, 'tracked.txt'), 'selected tracked change\n');
+      fs.writeFileSync(path.join(root, 'untracked.txt'), 'selected untracked change\n');
+      git(root, ['stash', 'push', '-u', '-m', 'selected']);
+      const service = new StashService();
+      const selected = (await service.list(root))[0];
+      createStash(root, 'newer change', 'newer');
+      const before = (await service.list(root)).map((stash) => stash.hash);
+
+      const patch = await service.show(root, selected);
+      assert.ok(patch.includes('+selected tracked change'));
+      assert.ok(patch.includes('+selected untracked change'));
+      assert.ok(!patch.includes('+newer change'));
+      assert.strictEqual(git(root, ['status', '--porcelain']), '');
+      assert.deepStrictEqual((await service.list(root)).map((stash) => stash.hash), before);
+      await service.dropMany(root, [selected]);
+      await assert.rejects(service.apply(root, selected), /no longer exists/);
+      await assert.rejects(service.pop(root, selected), /no longer exists/);
+      await assert.rejects(service.show(root, selected), /no longer exists/);
+      await assert.rejects(service.dropMany(root, [selected]), /no longer available/);
+      assert.strictEqual((await service.list(root))[0].hash, before[0]);
+    } finally {
+      removeTemporaryRepository(root);
+    }
+  });
+
+  test('reports apply and pop conflicts without dropping the selected stash', async () => {
+    for (const operation of ['apply', 'pop'] as const) {
+      const root = createTemporaryRepository();
+      try {
+        createStash(root, 'stashed change', 'conflicting stash');
+        const service = new StashService();
+        const selected = (await service.list(root))[0];
+        fs.writeFileSync(path.join(root, 'tracked.txt'), 'committed change\n');
+        git(root, ['commit', '-qam', 'conflicting commit']);
+
+        await assert.rejects(service[operation](root, selected), /CONFLICT|conflict/i);
+        assert.ok(git(root, ['ls-files', '-u']), 'Conflicts must remain available for manual resolution.');
+        assert.deepStrictEqual((await service.list(root)).map((stash) => stash.hash), [selected.hash]);
+      } finally {
+        removeTemporaryRepository(root);
+      }
+    }
+  });
 });

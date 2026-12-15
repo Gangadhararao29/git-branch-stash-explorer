@@ -1,43 +1,64 @@
 # Git Branch & Stash Explorer
 
-A lightweight VS Code extension that adds native **Branches** and **Stashes** views to the Source Control sidebar.
+A VS Code extension that adds native **Branches** and **Stashes** views to the Source Control sidebar.
 
 ## Features
 
-- Local and remote branch browsing, current-branch indication, and upstream information.
-- Cached, non-blocking ahead/behind counts for local branches with available upstream refs.
-- Alphabetical branch lists and a Source Control title-bar filter for branch names.
-- Checkout and create local branches.
-- Fetch selected remotes or all remotes for a repository, fast-forward-only pull, merge into current, rebase current onto a target, compare, and rename local branches.
-- Safe local branch deletion (`git branch -d`) and separately confirmed force deletion.
-- Native multi-file stash diffs when supported by the installed VS Code Git extension, with a read-only patch fallback.
-- Stash apply, pop, and identity-checked deletion.
-- Multi-selection and bulk deletion across repositories.
-- Repository grouping when multiple repositories are open (no repository accordion for a single repository), Git API state refresh, and `.git` filesystem watchers.
+- Browse alphabetically sorted local and remote branches, with current-branch, upstream, and cached ahead/behind indicators.
+- Filter branch names, see the active filter above the list, and clear it with one click.
+- Create, check out, fetch, pull, merge, rebase, compare, rename, copy, and delete branches.
+- View stash changes, apply, pop, and delete stashes.
+- Bulk-delete branches or stashes across repositories.
+- Automatically refresh Git state and group repositories when more than one is open.
 
-Remote branches are read-only. Remote deletion and stash creation are intentionally not included.
-Merge and rebase require confirmation, are blocked while the index has unresolved conflicts, and never automatically abort or reset an operation.
-Click a stash or choose **View Stash Changes** to review its files together in one native multi-file diff editor. The editor's layout controls can switch between inline and side-by-side diffs. Older VS Code versions without the native stash viewer use a patch-text fallback with a warning.
-**Merge Branch** merges the selected branch into the current branch. **Rebase Branch** rebases the current branch onto the selected branch. Both confirmations name the branches and operation direction.
-**Compare Branch** also opens one native multi-file diff editor. It shows changes on the selected branch since its merge base with the current branch (`current...selected`), without checking out either branch or including working-tree changes. VS Code versions without the multi-file diff editor use a patch-text fallback.
+## Usage
 
-## Run with F5
+Requires **VS Code 1.85+**, Git, and the built-in Git extension enabled. Open a Git repository, then expand **Branches** and **Stashes** in **Source Control**.
 
-1. Install Node.js 20.19+ and Git.
-2. Run `npm install` in this folder.
-3. Open this folder in VS Code and press **F5** to launch the Extension Development Host.
-4. Open **Source Control** and expand the **Branches** and **Stashes** sections.
+### Branch actions
 
-## Build, test, and package
+Right-click a branch to act on it; selecting it first is not required. Single-branch actions use that branch. Bulk deletion uses the selection when the right-clicked item belongs to it; otherwise, it affects only the right-clicked item.
 
-- `npm run compile` compiles the extension and tests.
-- `npm test` runs the focused service parsing tests.
-- `npm run vscode-test` runs tests in a VS Code Extension Host.
-- Run `npx @vscode/vsce package` or `npm run package` to create a VSIX. Packaging compiles the extension first.
+| Action | Behavior |
+| --- | --- |
+| Fetch Branch | Fetches the branch's remote, or all remotes if it has no upstream. |
+| Fetch Repository | Fetches all configured remotes in the chosen repository. |
+| Pull Branch | Fast-forward-only pull for the current local branch with an upstream. |
+| Merge Branch | Merges the target into the current branch, after confirmation. |
+| Rebase Branch | Rebases the current branch onto the target, after confirmation. |
+| Compare Branch | Shows changes since the merge base (`current...selected`), without checking out either branch or including working-tree changes. |
 
-Before publishing, replace `ChanduGangadhararao` in `package.json` with the publisher ID from https://marketplace.visualstudio.com/manage, then package the extension again. The publisher ID is embedded in the VSIX.
+Click **Filter Branches** (search icon) to enter or edit a branch-name filter. The active `Filter: <text>` stays visible above the list through refreshes. **Clear Branch Filter** (X icon) or an empty search restores all branches; canceling leaves the filter unchanged.
+
+### Stash actions
+
+Click a stash or choose **View Stash Changes** to review its files together. **Apply Stash** keeps the stash; **Pop Stash** removes it after successful application. Single-item and bulk deletion require confirmation.
+
+Branch comparisons and stash changes use native multi-file diff editors when available, with inline/side-by-side layout controls. Older VS Code versions fall back to a read-only patch with a warning.
 
 ## Safety notes
 
-Branch and stash names are passed as process arguments (never interpolated into a shell command). The current branch and remote branches cannot be deleted. Stash deletion checks commit hashes before dropping entries and processes selected stashes in descending index order; it stops if the stash list changes unexpectedly.
-Branches checked out in linked worktrees are protected from both normal and force deletion.
+- Normal branch deletion protects unmerged work; force deletion requires a separate confirmation.
+- Current branches and branches checked out in linked worktrees cannot be deleted. Remote branches cannot be renamed or deleted.
+- Merge/rebase are blocked by unresolved conflicts and never automatically abort or reset an operation.
+- Stash actions resolve commit identity again when indices change. Bulk deletion proceeds in descending index order and stops if the stash list changes unexpectedly.
+- Branch and stash names are passed as process arguments, never interpolated into shell commands.
+- Stash creation is not included.
+
+## Development
+
+Install **Node.js 20.19+** and Git, run `npm install`, then press **F5** in VS Code to launch the Extension Development Host.
+
+| Command | Purpose |
+| --- | --- |
+| `npm run compile` | Compile the extension and tests. |
+| `npm run watch` | Recompile as files change. |
+| `npm test` | Run real-Git service tests, including deletion safety and conflict handling. |
+| `npm run vscode-test` | Run command, selection, confirmation/cancellation, native diff, and tree-provider tests in an Extension Host. |
+| `npx @vscode/vsce package` | Compile and create a VSIX. |
+
+Install the resulting VSIX using **Extensions: Install from VSIX...** in the Command Palette.
+
+## License
+
+[MIT](LICENSE). Extension publisher: `ChanduGangadhararao`.

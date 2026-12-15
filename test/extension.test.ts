@@ -6,7 +6,57 @@ import { getGitApi } from '../src/git/gitApi';
 import { BranchService } from '../src/git/branchService';
 import { StashService } from '../src/git/stashService';
 import { BranchItem, StashItem } from '../src/providers/treeItems';
-import { createTemporaryRepository, git } from './gitTestUtils';
+import { BranchTreeProvider } from '../src/providers/branchTreeProvider';
+import { createChildCommit, createTemporaryRepository, git } from './gitTestUtils';
+
+const selections = new Map<string, readonly unknown[]>();
+
+interface CommandUi {
+  inputs: (string | undefined)[];
+  confirm: boolean;
+  errors: string[];
+  warnings: string[];
+  information: string[];
+  inputOptions: vscode.InputBoxOptions[];
+}
+
+async function withCommandUi(run: (ui: CommandUi) => Promise<void>): Promise<void> {
+  const ui: CommandUi = { inputs: [], confirm: true, errors: [], warnings: [], information: [], inputOptions: [] };
+  const originals = {
+    input: vscode.window.showInputBox,
+    warning: vscode.window.showWarningMessage,
+    information: vscode.window.showInformationMessage,
+    error: vscode.window.showErrorMessage
+  };
+  try {
+    vscode.window.showInputBox = async (options) => {
+      if (options) { ui.inputOptions.push(options); }
+      return ui.inputs.shift();
+    };
+    vscode.window.showWarningMessage = async <T extends string | vscode.MessageItem>(
+      message: string, ...items: (vscode.MessageOptions | T)[]
+    ): Promise<T | undefined> => {
+      ui.warnings.push(message);
+      return ui.confirm ? items.find((item): item is T =>
+        typeof item === 'string' || (typeof item === 'object' && 'title' in item)) : undefined;
+    };
+    vscode.window.showInformationMessage = async (message: string) => {
+      ui.information.push(message);
+      return undefined;
+    };
+    vscode.window.showErrorMessage = async (message: string) => {
+      ui.errors.push(message);
+      return undefined;
+    };
+    await run(ui);
+  } finally {
+    vscode.window.showInputBox = originals.input;
+    vscode.window.showWarningMessage = originals.warning;
+    vscode.window.showInformationMessage = originals.information;
+    vscode.window.showErrorMessage = originals.error;
+    selections.clear();
+  }
+}
 
 suite('Extension activation', () => {
   test('registers extension commands', async () => {
@@ -17,12 +67,269 @@ suite('Extension activation', () => {
     await extension.activate();
 
     const commands = await vscode.commands.getCommands(true);
-    assert.ok(commands.includes('branchStashExplorer.refreshBranches'));
-    assert.ok(commands.includes('branchStashExplorer.filterBranches'));
-    assert.ok(commands.includes('branchStashExplorer.fetchRepository'));
-    assert.ok(commands.includes('branchStashExplorer.deleteSelectedStashes'));
-    assert.ok(commands.includes('branchStashExplorer.mergeBranch'));
-    assert.ok(commands.includes('branchStashExplorer.rebaseBranch'));
+    const contributed: readonly { command: string }[] = extension.packageJSON.contributes.commands;
+    for (const { command } of contributed) {
+      assert.ok(commands.includes(command), `Command ${command} is not registered.`);
+    }
+  });
+
+  test('verifies branch actions, context targeting, bulk selection, and cancellation', async () => {
+    assert.ok(process.env.GIT_BRANCH_STASH_TEST_ROOT);
+    const root = createTemporaryRepository(process.env.GIT_BRANCH_STASH_TEST_ROOT);
+    const remote = fs.mkdtempSync(path.join(process.env.GIT_BRANCH_STASH_TEST_ROOT, 'command-remote-'));
+    const service = new BranchService();
+    const item = async (name: string) => {
+      const branch = (await service.list(root)).find((candidate) => candidate.name === name);
+      assert.ok(branch, `Missing branch ${name}`);
+      return new BranchItem(root, branch);
+    };
+    const execute = (command: string, target?: BranchItem) =>
+      vscode.commands.executeCommand(`branchStashExplorer.${command}`, target, selections.get('branchExplorer'));
+    const originalCheckout = BranchService.prototype.checkout;
+    const originalRefresh = BranchTreeProvider.prototype.refresh;
+    let refreshes = 0;
+    const checkouts: string[] = [];
+    const originalClipboard = await vscode.env.clipboard.readText();
+    try {
+      git(root, ['init', '--bare', '-q', remote]);
+      git(root, ['remote', 'add', 'origin', remote]);
+      git(root, ['push', '-q', '-u', 'origin', 'main']);
+      const api = await getGitApi();
+      assert.ok(api);
+      assert.ok(await api.openRepository(vscode.Uri.file(root)));
+      BranchService.prototype.checkout = async function (cwd, branch) {
+        checkouts.push(branch.name);
+        await originalCheckout.call(this, cwd, branch);
+      };
+      BranchTreeProvider.prototype.refresh = function () {
+        refreshes++;
+        originalRefresh.call(this);
+      };
+      await withCommandUi(async (ui) => {
+        await execute('refreshBranches');
+        assert.ok(refreshes > 0);
+        ui.inputs.push(undefined);
+        await execute('createBranch');
+        assert.strictEqual(git(root, ['branch', '--show-current']), 'main');
+        ui.inputs.push('feature/created');
+        await execute('createBranch');
+        assert.strictEqual(git(root, ['branch', '--show-current']), 'feature/created');
+        git(root, ['branch', 'keep']);
+        selections.set('branchExplorer', [await item('keep')]);
+        await execute('checkoutBranch', await item('main'));
+        assert.deepStrictEqual(checkouts, ['main'], 'Checkout must not switch through unrelated selections.');
+
+        ui.inputs.push(' CREATED ');
+        await execute('filterBranches');
+        ui.inputs.push(undefined);
+        await execute('filterBranches');
+        assert.strictEqual(ui.inputOptions[ui.inputOptions.length - 1].value, 'created');
+        await execute('refreshBranches');
+        await execute('clearBranchFilter');
+        ui.inputs.push(undefined);
+        await execute('filterBranches');
+        assert.strictEqual(ui.inputOptions[ui.inputOptions.length - 1].value, '');
+        ui.inputs.push(' CREATED ');
+        await execute('filterBranches');
+        ui.inputs.push('');
+        await execute('filterBranches');
+        assert.strictEqual(ui.inputOptions[ui.inputOptions.length - 1].value, 'created');
+        ui.inputs.push(undefined);
+        await execute('filterBranches');
+        assert.strictEqual(ui.inputOptions[ui.inputOptions.length - 1].value, '');
+
+        ui.inputs.push(undefined);
+        await execute('renameBranch', await item('feature/created'));
+        await item('feature/created');
+        ui.inputs.push('feature/renamed');
+        await execute('renameBranch', await item('feature/created'));
+        await execute('copyBranchName', await item('feature/renamed'));
+        assert.strictEqual(await vscode.env.clipboard.readText(), 'feature/renamed');
+        ui.confirm = false;
+        await execute('deleteBranch', await item('feature/renamed'));
+        await item('feature/renamed');
+        ui.confirm = true;
+        await execute('deleteBranch', await item('feature/renamed'));
+        assert.ok(!(await service.list(root)).some((branch) => branch.name === 'feature/renamed'));
+        await item('keep');
+
+        const base = git(root, ['rev-parse', 'HEAD']);
+        git(root, ['branch', 'unmerged', createChildCommit(root, base, 'unmerged work')]);
+        await execute('deleteBranch', await item('unmerged'));
+        assert.strictEqual(ui.errors.length, 1, 'Safe deletion must report unmerged changes.');
+        await item('unmerged');
+        ui.errors.length = 0;
+        await execute('forceDeleteBranch', await item('unmerged'));
+        await item('keep');
+        assert.ok(!(await service.list(root)).some((branch) => branch.name === 'unmerged'));
+
+        git(root, ['branch', 'bulk-a']);
+        git(root, ['branch', 'bulk-b']);
+        selections.set('branchExplorer', [await item('bulk-a'), await item('bulk-b'), await item('main')]);
+        ui.confirm = false;
+        await execute('deleteSelectedBranches', await item('bulk-a'));
+        await item('bulk-a');
+        await item('bulk-b');
+        ui.confirm = true;
+        await execute('deleteSelectedBranches', await item('bulk-a'));
+        assert.ok(!(await service.list(root)).some((branch) => branch.name.startsWith('bulk-')));
+        await item('main');
+
+        const child = createChildCommit(root, base, 'remote update');
+        git(root, ['push', '-q', 'origin', `${child}:refs/heads/main`]);
+        await execute('fetchRepository');
+        assert.strictEqual(git(root, ['rev-parse', 'HEAD']), base);
+        await execute('pullBranch', await item('main'));
+        assert.strictEqual(git(root, ['rev-parse', 'HEAD']), child);
+
+        git(root, ['checkout', '-b', 'rebase-target', base]);
+        fs.writeFileSync(path.join(root, 'target.txt'), 'rebase target\n');
+        git(root, ['add', 'target.txt']);
+        git(root, ['commit', '-qm', 'rebase target']);
+        const targetHash = git(root, ['rev-parse', 'HEAD']);
+        git(root, ['checkout', 'main']);
+        const beforeRebase = git(root, ['rev-parse', 'HEAD']);
+        ui.confirm = false;
+        await execute('mergeBranch', await item('rebase-target'));
+        await execute('rebaseBranch', await item('rebase-target'));
+        assert.strictEqual(git(root, ['rev-parse', 'HEAD']), beforeRebase);
+        ui.confirm = true;
+        await execute('rebaseBranch', await item('rebase-target'));
+        assert.strictEqual(git(root, ['branch', '--show-current']), 'main');
+        assert.strictEqual(git(root, ['merge-base', '--is-ancestor', targetHash, 'HEAD']), '');
+        assert.strictEqual(ui.errors.length, 0, ui.errors.join('\n'));
+      });
+    } finally {
+      BranchService.prototype.checkout = originalCheckout;
+      BranchTreeProvider.prototype.refresh = originalRefresh;
+      if (await vscode.env.clipboard.readText() === 'feature/renamed') {
+        await vscode.env.clipboard.writeText(originalClipboard);
+      }
+      await vscode.commands.executeCommand('git.close', vscode.Uri.file(root));
+    }
+  });
+
+  test('verifies stash actions, stale indices, bulk selection, and cancellation', async () => {
+    assert.ok(process.env.GIT_BRANCH_STASH_TEST_ROOT);
+    const root = createTemporaryRepository(process.env.GIT_BRANCH_STASH_TEST_ROOT);
+    const service = new StashService();
+    const stash = async (message: string) => {
+      fs.writeFileSync(path.join(root, 'tracked.txt'), `${message}\n`);
+      git(root, ['stash', 'push', '-m', message]);
+      return new StashItem(root, (await service.list(root))[0]);
+    };
+    const execute = (command: string, target?: StashItem) =>
+      vscode.commands.executeCommand(`branchStashExplorer.${command}`, target, selections.get('stashExplorer'));
+    await withCommandUi(async (ui) => {
+      await execute('refreshStashes');
+      const older = await stash('older');
+      const newer = await stash('newer');
+      selections.set('stashExplorer', [newer]);
+      await execute('applyStash', older);
+      assert.strictEqual(fs.readFileSync(path.join(root, 'tracked.txt'), 'utf8').trim(), 'older');
+      assert.strictEqual((await service.list(root)).length, 2, 'Apply must keep the stash.');
+      fs.writeFileSync(path.join(root, 'tracked.txt'), 'initial\n');
+      await execute('popStash', older);
+      assert.strictEqual(fs.readFileSync(path.join(root, 'tracked.txt'), 'utf8').trim(), 'older');
+      assert.deepStrictEqual((await service.list(root)).map((entry) => entry.hash), [newer.stash.hash]);
+      fs.writeFileSync(path.join(root, 'tracked.txt'), 'initial\n');
+
+      ui.confirm = false;
+      await execute('deleteStash', newer);
+      assert.strictEqual((await service.list(root)).length, 1);
+      ui.confirm = true;
+      await execute('deleteStash', newer);
+      assert.strictEqual((await service.list(root)).length, 0);
+
+      const keep = await stash('keep');
+      const second = await stash('second');
+      const first = await stash('first');
+      selections.set('stashExplorer', [first, second]);
+      ui.confirm = false;
+      await execute('deleteSelectedStashes', first);
+      assert.strictEqual((await service.list(root)).length, 3);
+      ui.confirm = true;
+      await execute('deleteSelectedStashes', first);
+      assert.deepStrictEqual((await service.list(root)).map((entry) => entry.hash), [keep.stash.hash]);
+      const outside = await stash('outside');
+      selections.set('stashExplorer', [keep]);
+      await execute('deleteSelectedStashes', outside);
+      assert.deepStrictEqual((await service.list(root)).map((entry) => entry.hash), [keep.stash.hash]);
+      assert.strictEqual(ui.errors.length, 0, ui.errors.join('\n'));
+    });
+  });
+
+  test('verifies bulk branch and stash deletion across repositories', async () => {
+    assert.ok(process.env.GIT_BRANCH_STASH_TEST_ROOT);
+    const roots = [
+      createTemporaryRepository(process.env.GIT_BRANCH_STASH_TEST_ROOT),
+      createTemporaryRepository(process.env.GIT_BRANCH_STASH_TEST_ROOT)
+    ];
+    const branchService = new BranchService();
+    const stashService = new StashService();
+    const branches: BranchItem[] = [];
+    const stashes: StashItem[] = [];
+    for (const root of roots) {
+      git(root, ['branch', 'origin/shared']);
+      git(root, ['update-ref', 'refs/remotes/origin/shared', 'HEAD']);
+      const listed = await branchService.list(root);
+      const local = listed.find((branch) => branch.name === 'origin/shared' && !branch.isRemote);
+      const remote = listed.find((branch) => branch.name === 'origin/shared' && branch.isRemote);
+      assert.ok(local);
+      assert.ok(remote);
+      branches.push(new BranchItem(root, remote), new BranchItem(root, local));
+      fs.writeFileSync(path.join(root, 'tracked.txt'), 'cross-repository stash\n');
+      git(root, ['stash', 'push', '-m', 'same message']);
+      stashes.push(new StashItem(root, (await stashService.list(root))[0]));
+    }
+    await withCommandUi(async (ui) => {
+      await vscode.commands.executeCommand('branchStashExplorer.deleteSelectedBranches', branches[1], branches);
+      for (const root of roots) {
+        const remaining = await branchService.list(root);
+        assert.ok(!remaining.some((branch) => branch.name === 'origin/shared' && !branch.isRemote));
+        assert.ok(remaining.some((branch) => branch.name === 'origin/shared' && branch.isRemote));
+        assert.strictEqual(git(root, ['branch', '--show-current']), 'main');
+      }
+      await vscode.commands.executeCommand('branchStashExplorer.deleteSelectedStashes', stashes[0], stashes);
+      for (const root of roots) {
+        assert.deepStrictEqual(await stashService.list(root), []);
+      }
+      assert.deepStrictEqual(ui.errors, []);
+    });
+  });
+
+  test('fetches and merges the context branch without selecting it first', async () => {
+    assert.ok(process.env.GIT_BRANCH_STASH_TEST_ROOT);
+    const remote = createTemporaryRepository(process.env.GIT_BRANCH_STASH_TEST_ROOT);
+    const root = fs.mkdtempSync(path.join(process.env.GIT_BRANCH_STASH_TEST_ROOT, 'context-client-'));
+    await withCommandUi(async (ui) => {
+      git(root, ['clone', '-q', remote, '.']);
+      git(remote, ['checkout', '-b', 'feature/context-menu']);
+      fs.writeFileSync(path.join(remote, 'context.txt'), 'context branch change\n');
+      git(remote, ['add', 'context.txt']);
+      git(remote, ['commit', '-qm', 'context branch change']);
+      const target = new BranchItem(root, {
+        name: 'origin/feature/context-menu', isRemote: true, isCurrent: false
+      });
+
+      const extension = vscode.extensions.all.find(
+        (candidate) => candidate.packageJSON.name === 'git-branch-stash-explorer'
+      );
+      assert.ok(extension);
+      await extension.activate();
+      await vscode.commands.executeCommand('branchStashExplorer.fetchBranch', target);
+      assert.strictEqual(git(root, ['rev-parse', target.branch.name]), git(remote, ['rev-parse', 'HEAD']));
+      assert.deepStrictEqual(ui.information, [`Fetched remote updates for ${target.branch.name}.`]);
+
+      await vscode.commands.executeCommand('branchStashExplorer.mergeBranch', target);
+      assert.strictEqual(ui.warnings.length, 1);
+      assert.ok(ui.warnings[0].includes(`Merge "${target.branch.name}" into current branch "main"`));
+      assert.strictEqual(git(root, ['branch', '--show-current']), 'main');
+      assert.strictEqual(git(root, ['rev-parse', 'HEAD']), git(remote, ['rev-parse', 'HEAD']));
+      assert.strictEqual(fs.readFileSync(path.join(root, 'context.txt'), 'utf8').trim(), 'context branch change');
+      assert.strictEqual(ui.information[1], 'Merged successfully.');
+      assert.deepStrictEqual(ui.errors, []);
+    });
   });
 
   test('opens the selected stash in one native diff editor after its index changes', async () => {

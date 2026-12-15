@@ -4,7 +4,7 @@ import Mocha from 'mocha';
 
 export function run(): Promise<void> {
   const mocha = new Mocha({ ui: 'tdd', color: true, timeout: 30000 });
-  mocha.grep(/parses local|keeps stash identity|parses WIP|registers extension commands|opens the selected stash in one native diff editor|opens branch comparison in one native diff editor|repository grouping/);
+  mocha.grep(/parses local|keeps stash identity|parses WIP|registers extension commands|verifies (?:branch actions|stash actions|bulk branch)|fetches and merges the context branch|opens the selected stash in one native diff editor|opens branch comparison in one native diff editor|repository grouping/);
   const testsRoot = path.resolve(__dirname, '..');
   const collectTests = (directory: string): string[] => fs.readdirSync(directory, { withFileTypes: true })
     .flatMap((entry) => {

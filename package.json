@@ -43,6 +43,7 @@
     "commands": [
       { "command": "branchStashExplorer.refreshBranches", "title": "Refresh Branches", "icon": "$(refresh)" },
       { "command": "branchStashExplorer.filterBranches", "title": "Filter Branches", "icon": "$(search)" },
+      { "command": "branchStashExplorer.clearBranchFilter", "title": "Clear Branch Filter", "icon": "$(close)" },
       { "command": "branchStashExplorer.fetchRepository", "title": "Fetch Repository", "icon": "$(cloud-download)" },
       { "command": "branchStashExplorer.refreshStashes", "title": "Refresh Stashes", "icon": "$(refresh)" },
       { "command": "branchStashExplorer.checkoutBranch", "title": "Checkout Branch", "icon": "$(git-branch)" },
@@ -67,6 +68,7 @@
       "view/title": [
         { "command": "branchStashExplorer.refreshBranches", "when": "view == branchExplorer", "group": "navigation" },
         { "command": "branchStashExplorer.filterBranches", "when": "view == branchExplorer", "group": "navigation" },
+        { "command": "branchStashExplorer.clearBranchFilter", "when": "view == branchExplorer && branchStashExplorer.branchFilterActive", "group": "navigation" },
         { "command": "branchStashExplorer.fetchRepository", "when": "view == branchExplorer", "group": "navigation" },
         { "command": "branchStashExplorer.createBranch", "when": "view == branchExplorer", "group": "navigation" },
         { "command": "branchStashExplorer.deleteSelectedBranches", "when": "view == branchExplorer", "group": "navigation" },

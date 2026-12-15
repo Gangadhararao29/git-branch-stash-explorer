@@ -16,7 +16,7 @@ export type BranchTreeItem =
   | ErrorItem;
 
 export class BranchTreeProvider implements vscode.TreeDataProvider<BranchTreeItem> {
-  private readonly changed = new vscode.EventEmitter<void>();
+  private readonly changed = new vscode.EventEmitter<BranchTreeItem | undefined>();
   readonly onDidChangeTreeData = this.changed.event;
   private repositories: readonly string[] = [];
   private generation = 0;
@@ -45,7 +45,7 @@ export class BranchTreeProvider implements vscode.TreeDataProvider<BranchTreeIte
   refresh(): void {
     this.generation++;
     this.countResults.clear();
-    this.changed.fire();
+    this.changed.fire(undefined);
   }
 
   getTreeItem(item: BranchTreeItem): vscode.TreeItem {
@@ -95,7 +95,10 @@ export class BranchTreeProvider implements vscode.TreeDataProvider<BranchTreeIte
                   return;
                 }
                 this.countResults.set(element.repositoryPath, counts);
-                this.changed.fire();
+                for (const item of branches) {
+                  item.updateAheadBehind(counts.get(item.branch.name));
+                  this.changed.fire(item);
+                }
               },
               (error: unknown) => {
                 if (generation === this.generation) {
