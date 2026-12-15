@@ -4,7 +4,18 @@
   "description": "Native Source Control views for browsing Git branches and stashes across repositories.",
   "version": "0.1.0",
   "publisher": "your-publisher-id",
+  "author": {
+    "name": "Gangadhararao29"
+  },
   "license": "MIT",
+  "homepage": "https://github.com/Gangadhararao29/git-branch-stash-explorer#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Gangadhararao29/git-branch-stash-explorer.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Gangadhararao29/git-branch-stash-explorer/issues"
+  },
   "engines": {
     "vscode": "^1.85.0"
   },
