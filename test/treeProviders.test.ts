@@ -34,14 +34,26 @@ suite("Tree repository grouping", () => {
       const groups = await provider.getChildren();
       provider.setFilter(" FEATURE/SEARCH ");
       provider.refresh();
-      assert.deepStrictEqual((await provider.getChildren(groups[0])).map((item) => item.label), ["feature/search"]);
-      assert.deepStrictEqual((await provider.getChildren(groups[1])).map((item) => item.label), ["origin/feature/search"]);
+      assert.deepStrictEqual(
+        (await provider.getChildren(groups[0])).map((item) => item.label),
+        ["feature/search"],
+      );
+      assert.deepStrictEqual(
+        (await provider.getChildren(groups[1])).map((item) => item.label),
+        ["origin/feature/search"],
+      );
       provider.setFilter("no-matches");
       assert.deepStrictEqual(await provider.getChildren(groups[0]), []);
       assert.deepStrictEqual(await provider.getChildren(groups[1]), []);
       provider.setFilter("");
-      assert.deepStrictEqual((await provider.getChildren(groups[0])).map((item) => item.label), ["main", "feature/search"]);
-      assert.deepStrictEqual((await provider.getChildren(groups[1])).map((item) => item.label), ["origin/main", "origin/feature/search"]);
+      assert.deepStrictEqual(
+        (await provider.getChildren(groups[0])).map((item) => item.label),
+        ["main", "feature/search"],
+      );
+      assert.deepStrictEqual(
+        (await provider.getChildren(groups[1])).map((item) => item.label),
+        ["origin/main", "origin/feature/search"],
+      );
     } finally {
       provider.dispose();
     }
@@ -49,7 +61,9 @@ suite("Tree repository grouping", () => {
 
   test("preserves stash context identity when duplicate messages shift indices", async () => {
     class TestStashService extends StashService {
-      entries = [{ ref: "stash@{0}", hash: "older", message: "same message", index: 0 }];
+      entries = [
+        { ref: "stash@{0}", hash: "older", message: "same message", index: 0 },
+      ];
 
       override async list() {
         return this.entries;
@@ -72,7 +86,10 @@ suite("Tree repository grouping", () => {
       const refreshed = await provider.getChildren();
       assert.strictEqual(refreshed[1].id, selected.id);
       assert.notStrictEqual(refreshed[0].id, selected.id);
-      assert.notStrictEqual(new StashItem("C:\\repositories\\second", selected.stash).id, selected.id);
+      assert.notStrictEqual(
+        new StashItem("C:\\repositories\\second", selected.stash).id,
+        selected.id,
+      );
     } finally {
       provider.dispose();
     }
@@ -84,7 +101,12 @@ suite("Tree repository grouping", () => {
       override async list() {
         return [
           { name: "main", isRemote: false, isCurrent: true },
-          { name: "feature/menu", isRemote: false, isCurrent: false, upstream: "origin/feature/menu" },
+          {
+            name: "feature/menu",
+            isRemote: false,
+            isCurrent: false,
+            upstream: "origin/feature/menu",
+          },
         ];
       }
 
@@ -97,7 +119,9 @@ suite("Tree repository grouping", () => {
 
     const provider = new BranchTreeProvider(new TestBranchService());
     const changes: unknown[] = [];
-    const subscription = provider.onDidChangeTreeData((item) => changes.push(item));
+    const subscription = provider.onDidChangeTreeData((item) =>
+      changes.push(item),
+    );
     try {
       provider.setRepositories(["C:\\repositories\\first"]);
       const groups = await provider.getChildren();
@@ -106,7 +130,11 @@ suite("Tree repository grouping", () => {
       resolveCounts(new Map([["feature/menu", { ahead: 2, behind: 1 }]]));
       await Promise.resolve();
 
-      assert.deepStrictEqual(changes, branches, "Counts must update existing rows, not invalidate the tree.");
+      assert.deepStrictEqual(
+        changes,
+        branches,
+        "Counts must update existing rows, not invalidate the tree.",
+      );
       const target = branches[1];
       assert.ok(target instanceof BranchItem);
       assert.strictEqual(provider.getTreeItem(target), target);
@@ -117,11 +145,19 @@ suite("Tree repository grouping", () => {
       provider.refresh();
       provider.setFilter("feature");
       const filtered = await provider.getChildren(groups[0]);
-      assert.strictEqual(filtered[0].id, ids[1], "Filtering and refresh must preserve the branch handle.");
+      assert.strictEqual(
+        filtered[0].id,
+        ids[1],
+        "Filtering and refresh must preserve the branch handle.",
+      );
 
-      const otherRepository = await provider.getChildren(new BranchGroupItem("C:\\repositories\\second", false));
+      const otherRepository = await provider.getChildren(
+        new BranchGroupItem("C:\\repositories\\second", false),
+      );
       const remote = new BranchItem("C:\\repositories\\first", {
-        name: "feature/menu", isRemote: true, isCurrent: false,
+        name: "feature/menu",
+        isRemote: true,
+        isCurrent: false,
       });
       assert.notStrictEqual(otherRepository[0].id, filtered[0].id);
       assert.notStrictEqual(remote.id, filtered[0].id);
@@ -147,7 +183,9 @@ suite("Tree repository grouping", () => {
 
     const provider = new BranchTreeProvider(new TestBranchService());
     const changes: unknown[] = [];
-    const subscription = provider.onDidChangeTreeData((item) => changes.push(item));
+    const subscription = provider.onDidChangeTreeData((item) =>
+      changes.push(item),
+    );
     try {
       provider.setRepositories(["C:\\repositories\\first"]);
       const groups = await provider.getChildren();
@@ -236,5 +274,119 @@ suite("Tree repository grouping", () => {
       branches.dispose();
       stashes.dispose();
     }
+  });
+
+  test("filters stashes by message and branch and updates changed-file count descriptions", async () => {
+    let resolveCounts!: (counts: ReadonlyMap<string, number>) => void;
+    class TestStashService extends StashService {
+      override async list() {
+        return [
+          {
+            ref: "stash@{0}",
+            hash: "h0",
+            message: "wip auth fix",
+            branch: "feature/login",
+            index: 0,
+          },
+          {
+            ref: "stash@{1}",
+            hash: "h1",
+            message: "style tweak",
+            branch: "main",
+            index: 1,
+          },
+        ];
+      }
+
+      override getFileCounts() {
+        return new Promise<ReadonlyMap<string, number>>((resolve) => {
+          resolveCounts = resolve;
+        });
+      }
+    }
+
+    const provider = new StashTreeProvider(new TestStashService());
+    const changes: unknown[] = [];
+    const subscription = provider.onDidChangeTreeData((item) =>
+      changes.push(item),
+    );
+    try {
+      provider.setRepositories(["C:\\repositories\\first"]);
+      const all = await provider.getChildren();
+      assert.strictEqual(all.length, 2);
+      changes.length = 0;
+      resolveCounts(
+        new Map([
+          ["h0", 1],
+          ["h1", 3],
+        ]),
+      );
+      await Promise.resolve();
+
+      assert.deepStrictEqual(changes, all);
+      assert.ok(String(all[0].description).includes("1 file"));
+      assert.ok(String(all[1].description).includes("3 files"));
+
+      provider.setFilter("FEATURE/LOGIN");
+      const byBranch = await provider.getChildren();
+      assert.deepStrictEqual(
+        byBranch.map((item) => item.label),
+        ["wip auth fix"],
+      );
+
+      provider.setFilter("style");
+      const byMessage = await provider.getChildren();
+      assert.deepStrictEqual(
+        byMessage.map((item) => item.label),
+        ["style tweak"],
+      );
+
+      provider.setFilter("");
+      const restored = await provider.getChildren();
+      assert.strictEqual(restored.length, 2);
+    } finally {
+      subscription.dispose();
+      provider.dispose();
+    }
+  });
+
+  test("assigns expected contextValue values for tracked, untracked, current, and remote branches", () => {
+    const root = "C:\\repositories\\first";
+    assert.strictEqual(
+      new BranchItem(root, { name: "local", isRemote: false, isCurrent: false })
+        .contextValue,
+      "branchLocal",
+    );
+    assert.strictEqual(
+      new BranchItem(root, {
+        name: "local-tracked",
+        isRemote: false,
+        isCurrent: false,
+        upstream: "origin/local-tracked",
+      }).contextValue,
+      "branchLocalTracked",
+    );
+    assert.strictEqual(
+      new BranchItem(root, { name: "main", isRemote: false, isCurrent: true })
+        .contextValue,
+      "branchCurrent",
+    );
+    assert.strictEqual(
+      new BranchItem(root, {
+        name: "main-tracked",
+        isRemote: false,
+        isCurrent: true,
+        upstream: "origin/main-tracked",
+      }).contextValue,
+      "branchCurrentTracked",
+    );
+    assert.strictEqual(
+      new BranchItem(root, {
+        name: "origin/main",
+        isRemote: true,
+        isCurrent: false,
+      }).contextValue,
+      "branchRemote",
+    );
   });
 });

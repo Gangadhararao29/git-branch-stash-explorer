@@ -5,9 +5,9 @@ A VS Code extension that adds native **Branches** and **Stashes** views to the S
 ## Features
 
 - Browse alphabetically sorted local and remote branches, with current-branch, upstream, and cached ahead/behind indicators.
-- Filter branch names, see the active filter above the list, and clear it with one click.
-- Create, check out, fetch, pull, merge, rebase, compare, rename, copy, and delete branches.
-- View stash changes, apply, pop, and delete stashes.
+- Filter branch names and stashes (by message or branch), see the active filter above the list, and clear it with one click.
+- Create, check out, fetch, pull latest (on current or non-current local branches), merge, rebase, compare, rename, copy, and delete branches.
+- Inspect changed-file counts in stash descriptions, view stash changes, apply, pop, and delete stashes.
 - Bulk-delete branches or stashes across repositories.
 - Automatically refresh Git state and group repositories when more than one is open.
 
@@ -23,22 +23,23 @@ Right-click a branch to act on it; selecting it first is not required. Single-br
 | --- | --- |
 | Fetch Branch | Fetches the branch's remote, or all remotes if it has no upstream. |
 | Fetch Repository | Fetches all configured remotes in the chosen repository. |
-| Pull Branch | Fast-forward-only pull for the current local branch with an upstream. |
-| Merge Branch | Merges the target into the current branch, after confirmation. |
-| Rebase Branch | Rebases the current branch onto the target, after confirmation. |
+| Pull Latest | Available for any local branch with a configured upstream. Uses `git pull --ff-only` for the checked-out branch; for non-current local branches, fetches the configured remote and safely fast-forwards the branch reference without checking it out or modifying the working tree. |
+| Merge into Current | Merges the selected target branch into the current branch, after confirmation. |
+| Rebase Current onto This | Rebases the current branch onto the selected target branch, after confirmation. |
 | Compare Branch | Shows changes since the merge base (`current...selected`), without checking out either branch or including working-tree changes. |
 
 Click **Filter Branches** (search icon) to enter or edit a branch-name filter. The active `Filter: <text>` stays visible above the list through refreshes. **Clear Branch Filter** (X icon) or an empty search restores all branches; canceling leaves the filter unchanged.
 
 ### Stash actions
 
-Click a stash or choose **View Stash Changes** to review its files together. **Apply Stash** keeps the stash; **Pop Stash** removes it after successful application. Single-item and bulk deletion require confirmation.
+Click a stash or choose **View Stash Changes** to review its files together. Each stash description shows its ref, branch (when available), and changed-file count. Click **Filter Stashes** (search icon) to filter stashes by message or branch, and **Clear Stash Filter** (X icon) to restore all stashes. **Apply Stash** keeps the stash; **Pop Stash** removes it after successful application. Single-item and bulk deletion require confirmation.
 
 Branch comparisons and stash changes use native multi-file diff editors when available, with inline/side-by-side layout controls. Older VS Code versions fall back to a read-only patch with a warning.
 
 ## Safety notes
 
-- Normal branch deletion protects unmerged work; force deletion requires a separate confirmation.
+- **Pull Latest** is fast-forward-only: it never switches branches, modifies the working tree when updating non-current branches, or force-resets diverged branches. It blocks updates to branches checked out in linked worktrees, detects missing/deleted upstreams, and uses compare-and-swap reference updates (`git update-ref` with the expected old commit) to guard against concurrent changes.
+- Normal branch deletion protects unmerged work; force deletion requires a separate confirmation showing repository, branch name, current/upstream status, and ahead/behind counts where available.
 - Current branches and branches checked out in linked worktrees cannot be deleted. Remote branches cannot be renamed or deleted.
 - Merge/rebase are blocked by unresolved conflicts and never automatically abort or reset an operation.
 - Stash actions resolve commit identity again when indices change. Bulk deletion proceeds in descending index order and stops if the stash list changes unexpectedly.

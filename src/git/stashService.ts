@@ -27,9 +27,56 @@ export function parseStashes(output: string): Stash[] {
 }
 
 export class StashService {
+  private readonly fileCountCache = new Map<string, number>();
+
+  protected run(cwd: string, args: readonly string[]): Promise<string> {
+    return runGit(cwd, args);
+  }
+
   async list(cwd: string): Promise<Stash[]> {
-    const output = await runGit(cwd, ['stash', 'list', '--format=%gd%x09%H%x09%gs']);
+    const output = await this.run(cwd, ['stash', 'list', '--format=%gd%x09%H%x09%gs']);
     return parseStashes(output);
+  }
+
+  async getFileCounts(cwd: string, stashes: readonly Stash[]): Promise<ReadonlyMap<string, number>> {
+    const counts = new Map<string, number>();
+    const pending: Stash[] = [];
+    for (const stash of stashes) {
+      const cacheKey = `${cwd}\0${stash.hash}`;
+      const cached = this.fileCountCache.get(cacheKey);
+      if (cached !== undefined) {
+        counts.set(stash.hash, cached);
+      } else {
+        pending.push(stash);
+      }
+    }
+    if (pending.length === 0) {
+      return counts;
+    }
+
+    let next = 0;
+    const workers = Array.from({ length: Math.min(4, pending.length) }, async () => {
+      while (next < pending.length) {
+        const stash = pending[next++];
+        try {
+          const output = await this.run(cwd, [
+            'stash',
+            'show',
+            '--name-only',
+            '--include-untracked',
+            '-z',
+            stash.hash
+          ]);
+          const count = new Set(output.split('\0').filter(Boolean)).size;
+          this.fileCountCache.set(`${cwd}\0${stash.hash}`, count);
+          counts.set(stash.hash, count);
+        } catch {
+          // Skip stashes that no longer exist or cannot be inspected.
+        }
+      }
+    });
+    await Promise.all(workers);
+    return counts;
   }
 
   private async resolve(cwd: string, stash: Stash): Promise<Stash> {
@@ -43,17 +90,17 @@ export class StashService {
 
   async apply(cwd: string, stash: Stash): Promise<void> {
     const current = await this.resolve(cwd, stash);
-    await runGit(cwd, ['stash', 'apply', current.ref]);
+    await this.run(cwd, ['stash', 'apply', current.ref]);
   }
 
   async pop(cwd: string, stash: Stash): Promise<void> {
     const current = await this.resolve(cwd, stash);
-    await runGit(cwd, ['stash', 'pop', current.ref]);
+    await this.run(cwd, ['stash', 'pop', current.ref]);
   }
 
   async show(cwd: string, stash: Stash): Promise<string> {
     const current = await this.resolve(cwd, stash);
-    return runGit(cwd, ['stash', 'show', '--stat', '--patch', '--include-untracked', current.ref]);
+    return this.run(cwd, ['stash', 'show', '--stat', '--patch', '--include-untracked', current.ref]);
   }
 
   async dropMany(cwd: string, selected: readonly Stash[]): Promise<number> {
@@ -85,13 +132,14 @@ export class StashService {
         );
       }
       try {
-        await runGit(cwd, ['stash', 'drop', currentTarget.ref]);
+        await this.run(cwd, ['stash', 'drop', currentTarget.ref]);
       } catch (error) {
         throw new StashDropError(
           `Could not drop ${currentTarget.ref}: ${error instanceof Error ? error.message : String(error)}`,
           deleted
         );
       }
+      this.fileCountCache.delete(`${cwd}\0${currentTarget.hash}`);
       deleted++;
       expected.splice(target.index, 1);
     }

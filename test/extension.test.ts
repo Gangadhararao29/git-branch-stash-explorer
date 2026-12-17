@@ -460,4 +460,113 @@ suite('Extension activation', () => {
       await vscode.commands.executeCommand('git.close', vscode.Uri.file(root));
     }
   });
+
+  test('verifies context-menu availability, non-current pull command, bulk delete confirmation, and stash filter commands', async () => {
+    assert.ok(process.env.GIT_BRANCH_STASH_TEST_ROOT);
+    const extension = vscode.extensions.all.find(
+      (candidate) => candidate.packageJSON.name === 'git-branch-stash-explorer'
+    );
+    assert.ok(extension);
+    await extension.activate();
+
+    const menus: readonly { command: string; when: string }[] = extension.packageJSON.contributes.menus['view/item/context'];
+    const commandsFor = (viewItem: string) => {
+      const token = new RegExp(`\\b${viewItem}\\b`);
+      return menus
+        .filter((entry) => entry.when.includes('view == branchExplorer') && token.test(entry.when))
+        .map((entry) => entry.command);
+    };
+
+    const localTracked = commandsFor('branchLocalTracked');
+    const localUntracked = commandsFor('branchLocal');
+    const currentTracked = commandsFor('branchCurrentTracked');
+    const currentUntracked = commandsFor('branchCurrent');
+    const remote = commandsFor('branchRemote');
+
+    assert.ok(localTracked.includes('branchStashExplorer.pullBranch'));
+    assert.ok(currentTracked.includes('branchStashExplorer.pullBranch'));
+    assert.ok(!localUntracked.includes('branchStashExplorer.pullBranch'));
+    assert.ok(!currentUntracked.includes('branchStashExplorer.pullBranch'));
+    assert.ok(!remote.includes('branchStashExplorer.pullBranch'));
+    assert.ok(!remote.includes('branchStashExplorer.renameBranch'));
+    assert.ok(!remote.includes('branchStashExplorer.deleteBranch'));
+    assert.ok(!remote.includes('branchStashExplorer.forceDeleteBranch'));
+    assert.ok(!remote.includes('branchStashExplorer.deleteSelectedBranches'));
+    for (const expected of [
+      'branchStashExplorer.fetchBranch',
+      'branchStashExplorer.pullBranch',
+      'branchStashExplorer.mergeBranch',
+      'branchStashExplorer.rebaseBranch',
+      'branchStashExplorer.compareBranch',
+      'branchStashExplorer.renameBranch',
+      'branchStashExplorer.deleteBranch',
+      'branchStashExplorer.forceDeleteBranch',
+      'branchStashExplorer.copyBranchName'
+    ]) {
+      assert.ok(localTracked.includes(expected), `Missing ${expected} on branchLocalTracked`);
+    }
+
+    const root = createTemporaryRepository(process.env.GIT_BRANCH_STASH_TEST_ROOT);
+    const remoteRepo = fs.mkdtempSync(path.join(process.env.GIT_BRANCH_STASH_TEST_ROOT, 'pull-cmd-remote-'));
+    const branchService = new BranchService();
+    try {
+      git(root, ['init', '--bare', '-q', remoteRepo]);
+      git(root, ['remote', 'add', 'origin', remoteRepo]);
+      git(root, ['push', '-q', '-u', 'origin', 'main']);
+
+      git(root, ['checkout', '-q', '-b', 'feature/non-current']);
+      fs.writeFileSync(path.join(root, 'feature-file.txt'), 'feature content\n');
+      git(root, ['add', 'feature-file.txt']);
+      git(root, ['commit', '-qm', 'feature base']);
+      const featureBase = git(root, ['rev-parse', 'HEAD']);
+      git(root, ['push', '-q', '-u', 'origin', 'feature/non-current']);
+      const featureUpdate = createChildCommit(root, featureBase, 'feature remote update');
+      git(root, ['push', '-q', 'origin', `${featureUpdate}:refs/heads/feature/non-current`]);
+
+      git(root, ['checkout', '-q', 'main']);
+      const mainHead = git(root, ['rev-parse', 'HEAD']);
+      fs.writeFileSync(path.join(root, 'tracked.txt'), 'working tree uncommitted\n');
+
+      const api = await getGitApi();
+      assert.ok(api);
+      assert.ok(await api.openRepository(vscode.Uri.file(root)));
+
+      await withCommandUi(async (ui) => {
+        const nonCurrent = (await branchService.list(root)).find((b) => b.name === 'feature/non-current');
+        assert.ok(nonCurrent);
+        const nonCurrentItem = new BranchItem(root, nonCurrent);
+        await vscode.commands.executeCommand('branchStashExplorer.pullBranch', nonCurrentItem);
+
+        assert.strictEqual(git(root, ['rev-parse', 'refs/heads/feature/non-current']), featureUpdate);
+        assert.strictEqual(git(root, ['branch', '--show-current']), 'main');
+        assert.strictEqual(git(root, ['rev-parse', 'HEAD']), mainHead);
+        assert.strictEqual(fs.readFileSync(path.join(root, 'tracked.txt'), 'utf8'), 'working tree uncommitted\n');
+        assert.strictEqual(ui.errors.length, 0, ui.errors.join('\n'));
+
+        const localAhead = createChildCommit(root, featureUpdate, 'local ahead');
+        git(root, ['update-ref', 'refs/heads/feature/non-current', localAhead]);
+        const refreshedBranch = (await branchService.list(root)).find((b) => b.name === 'feature/non-current');
+        const mainBranch = (await branchService.list(root)).find((b) => b.name === 'main');
+        assert.ok(refreshedBranch && mainBranch);
+        const deleteItem = new BranchItem(root, refreshedBranch);
+        const currentItem = new BranchItem(root, mainBranch);
+        ui.confirm = false;
+        await vscode.commands.executeCommand('branchStashExplorer.deleteSelectedBranches', deleteItem, [deleteItem, currentItem]);
+        assert.strictEqual(ui.warnings.length, 1);
+        const confirmation = ui.warnings[0];
+        assert.ok(confirmation.includes(path.basename(root)), confirmation);
+        assert.ok(confirmation.includes('feature/non-current'), confirmation);
+        assert.ok(confirmation.includes('non-current'), confirmation);
+        assert.ok(confirmation.includes('origin/feature/non-current'), confirmation);
+        assert.ok(confirmation.includes('↑1 ↓0'), confirmation);
+
+        ui.inputs.push('login');
+        await vscode.commands.executeCommand('branchStashExplorer.filterStashes');
+        await vscode.commands.executeCommand('branchStashExplorer.clearStashFilter');
+        assert.strictEqual(ui.errors.length, 0, ui.errors.join('\n'));
+      });
+    } finally {
+      await vscode.commands.executeCommand('git.close', vscode.Uri.file(root));
+    }
+  });
 });

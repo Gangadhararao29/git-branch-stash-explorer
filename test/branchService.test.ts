@@ -261,8 +261,8 @@ suite('Branch parsing', () => {
       assert.strictEqual(git(root, ['rev-parse', 'HEAD']), remoteChild);
       assert.strictEqual(git(root, ['rev-parse', 'refs/remotes/origin/main']), nextRemoteChild);
 
-      const other = { ...main, name: 'other', isCurrent: false };
-      await assert.rejects(service.pull(root, other), /only available for the checked-out branch/);
+      const missing = { ...main, name: 'other', isCurrent: false };
+      await assert.rejects(service.pull(root, missing), /does not exist/);
       git(root, ['checkout', '-b', 'local/no-upstream']);
       const noUpstream = (await service.list(root)).find((branch) => branch.name === 'local/no-upstream');
       assert.ok(noUpstream);
@@ -320,6 +320,164 @@ suite('Branch parsing', () => {
         service.rename(root, { ...local, name: 'origin/remote', isRemote: true }, 'renamed'),
         /Remote branches cannot be renamed/
       );
+    } finally {
+      removeTemporaryRepository(root);
+    }
+  });
+
+  test('pulls a non-current local branch fast-forward without changing current branch or working tree', async () => {
+    const root = createTemporaryRepository();
+    try {
+      const bareRemote = path.join(root, 'origin.git');
+      git(root, ['init', '--bare', '-q', bareRemote]);
+      git(root, ['remote', 'add', 'origin', bareRemote]);
+      git(root, ['push', '-q', '-u', 'origin', 'main']);
+
+      git(root, ['checkout', '-q', '-b', 'feature/background']);
+      fs.writeFileSync(path.join(root, 'feature.txt'), 'initial feature\n');
+      git(root, ['add', 'feature.txt']);
+      git(root, ['commit', '-qm', 'initial feature']);
+      const featureBase = git(root, ['rev-parse', 'HEAD']);
+      git(root, ['push', '-q', '-u', 'origin', 'feature/background']);
+
+      const featureUpdate = createChildCommit(root, featureBase, 'upstream feature update');
+      git(root, ['push', '-q', 'origin', `${featureUpdate}:refs/heads/feature/background`]);
+
+      git(root, ['checkout', '-q', 'main']);
+      const mainHead = git(root, ['rev-parse', 'HEAD']);
+      fs.writeFileSync(path.join(root, 'tracked.txt'), 'dirty tracked change\n');
+      fs.writeFileSync(path.join(root, 'untracked-local.txt'), 'dirty untracked change\n');
+
+      const service = new BranchService();
+      const target = (await service.list(root)).find((branch) => branch.name === 'feature/background');
+      assert.ok(target);
+      assert.strictEqual(target.isCurrent, false);
+
+      const result = await service.pull(root, target);
+      assert.strictEqual(result, 'updated');
+      assert.strictEqual(git(root, ['rev-parse', 'refs/heads/feature/background']), featureUpdate);
+      assert.strictEqual(git(root, ['rev-parse', 'refs/remotes/origin/feature/background']), featureUpdate);
+      assert.strictEqual(git(root, ['branch', '--show-current']), 'main');
+      assert.strictEqual(git(root, ['rev-parse', 'HEAD']), mainHead);
+      assert.strictEqual(fs.readFileSync(path.join(root, 'tracked.txt'), 'utf8'), 'dirty tracked change\n');
+      assert.strictEqual(fs.readFileSync(path.join(root, 'untracked-local.txt'), 'utf8'), 'dirty untracked change\n');
+      assert.strictEqual(fs.existsSync(path.join(root, 'feature.txt')), false);
+      assert.deepStrictEqual((await service.getAheadBehind(root)).get('feature/background'), { ahead: 0, behind: 0 });
+
+      const repeatResult = await service.pull(root, target);
+      assert.strictEqual(repeatResult, 'up-to-date');
+
+      const aheadCommit = createChildCommit(root, featureUpdate, 'local ahead commit');
+      git(root, ['update-ref', 'refs/heads/feature/background', aheadCommit]);
+      const aheadResult = await service.pull(root, target);
+      assert.strictEqual(aheadResult, 'ahead');
+      assert.strictEqual(git(root, ['rev-parse', 'refs/heads/feature/background']), aheadCommit);
+    } finally {
+      removeTemporaryRepository(root);
+    }
+  });
+
+  test('rejects non-current pull for diverged, missing upstream, and deleted upstream branches', async () => {
+    const root = createTemporaryRepository();
+    try {
+      const bareRemote = path.join(root, 'origin.git');
+      git(root, ['init', '--bare', '-q', bareRemote]);
+      git(root, ['remote', 'add', 'origin', bareRemote]);
+      git(root, ['push', '-q', '-u', 'origin', 'main']);
+
+      const base = git(root, ['rev-parse', 'HEAD']);
+      const localCommit = createChildCommit(root, base, 'local diverged');
+      const remoteCommit = createChildCommit(root, base, 'remote diverged');
+      git(root, ['branch', 'feature/diverged', localCommit]);
+      git(root, ['push', '-q', 'origin', `${remoteCommit}:refs/heads/feature/diverged`]);
+      configureTrackingBranch(root, 'feature/diverged', 'feature/diverged', base);
+
+      git(root, ['branch', 'feature/no-upstream', base]);
+
+      git(root, ['branch', 'feature/deleted-upstream', base]);
+      git(root, ['push', '-q', '-u', 'origin', 'feature/deleted-upstream']);
+      git(root, ['--git-dir', bareRemote, 'branch', '-D', 'feature/deleted-upstream']);
+
+      const service = new BranchService();
+      const branches = await service.list(root);
+      const diverged = branches.find((b) => b.name === 'feature/diverged');
+      const noUpstream = branches.find((b) => b.name === 'feature/no-upstream');
+      const deletedUpstream = branches.find((b) => b.name === 'feature/deleted-upstream');
+      assert.ok(diverged && noUpstream && deletedUpstream);
+
+      await assert.rejects(service.pull(root, diverged), /diverged.*fast-forward is not possible/i);
+      assert.strictEqual(git(root, ['rev-parse', 'refs/heads/feature/diverged']), localCommit);
+      assert.strictEqual(git(root, ['branch', '--show-current']), 'main');
+
+      await assert.rejects(service.pull(root, noUpstream), /no configured upstream/i);
+      assert.strictEqual(git(root, ['rev-parse', 'refs/heads/feature/no-upstream']), base);
+
+      await assert.rejects(service.pull(root, deletedUpstream), /no longer exists on remote/i);
+      assert.strictEqual(git(root, ['rev-parse', 'refs/heads/feature/deleted-upstream']), base);
+    } finally {
+      removeTemporaryRepository(root);
+    }
+  });
+
+  test('blocks non-current pull when the branch is checked out in another worktree', async () => {
+    const root = createTemporaryRepository();
+    const worktree = path.join(path.dirname(root), `${path.basename(root)}-pull-wt`);
+    try {
+      const bareRemote = path.join(root, 'origin.git');
+      git(root, ['init', '--bare', '-q', bareRemote]);
+      git(root, ['remote', 'add', 'origin', bareRemote]);
+      git(root, ['push', '-q', '-u', 'origin', 'main']);
+
+      const base = git(root, ['rev-parse', 'HEAD']);
+      git(root, ['worktree', 'add', '-q', '-b', 'feature/wt', worktree, base]);
+      git(root, ['push', '-q', '-u', 'origin', 'feature/wt']);
+      const remoteUpdate = createChildCommit(root, base, 'remote update for worktree branch');
+      git(root, ['push', '-q', 'origin', `${remoteUpdate}:refs/heads/feature/wt`]);
+
+      const service = new BranchService();
+      const target = (await service.list(root)).find((branch) => branch.name === 'feature/wt');
+      assert.ok(target);
+      assert.strictEqual(target.isCurrent, false);
+
+      await assert.rejects(service.pull(root, target), /checked out in another worktree/);
+      assert.strictEqual(git(root, ['rev-parse', 'refs/heads/feature/wt']), base);
+      assert.strictEqual(git(worktree, ['rev-parse', 'HEAD']), base);
+    } finally {
+      try { git(root, ['worktree', 'remove', '--force', worktree]); } catch {}
+      removeTemporaryRepository(root);
+    }
+  });
+
+  test('protects against concurrent branch reference changes during non-current pull', async () => {
+    const root = createTemporaryRepository();
+    try {
+      const bareRemote = path.join(root, 'origin.git');
+      git(root, ['init', '--bare', '-q', bareRemote]);
+      git(root, ['remote', 'add', 'origin', bareRemote]);
+      git(root, ['push', '-q', '-u', 'origin', 'main']);
+
+      const base = git(root, ['rev-parse', 'HEAD']);
+      git(root, ['branch', 'feature/concurrent', base]);
+      git(root, ['push', '-q', '-u', 'origin', 'feature/concurrent']);
+      const remoteUpdate = createChildCommit(root, base, 'remote update');
+      git(root, ['push', '-q', 'origin', `${remoteUpdate}:refs/heads/feature/concurrent`]);
+      const concurrentCommit = createChildCommit(root, base, 'concurrent local commit');
+
+      class ConcurrentBranchService extends BranchService {
+        protected override async run(cwd: string, args: readonly string[]): Promise<string> {
+          if (args[0] === 'update-ref') {
+            git(cwd, ['update-ref', 'refs/heads/feature/concurrent', concurrentCommit]);
+          }
+          return super.run(cwd, args);
+        }
+      }
+
+      const service = new ConcurrentBranchService();
+      const target = (await service.list(root)).find((branch) => branch.name === 'feature/concurrent');
+      assert.ok(target);
+
+      await assert.rejects(service.pull(root, target), /changed concurrently/);
+      assert.strictEqual(git(root, ['rev-parse', 'refs/heads/feature/concurrent']), concurrentCommit);
     } finally {
       removeTemporaryRepository(root);
     }

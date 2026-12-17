@@ -28,17 +28,21 @@ export class BranchItem extends vscode.TreeItem {
     this.tooltip = branch.upstream ? `Upstream: ${branch.upstream}` : branch.name;
   }
 
+  get aheadBehind(): AheadBehind | undefined {
+    return this.aheadBehindValue;
+  }
+
   updateAheadBehind(counts: AheadBehind | undefined): void {
-    this.aheadBehind = counts;
+    this.aheadBehindValue = counts;
     this.updateDescription();
   }
 
-  private aheadBehind?: AheadBehind;
+  private aheadBehindValue?: AheadBehind;
 
   private updateDescription(): void {
     this.description = [
       this.branch.isCurrent ? 'current' : '',
-      this.aheadBehind ? `↑${this.aheadBehind.ahead} ↓${this.aheadBehind.behind}` : '',
+      this.aheadBehindValue ? `↑${this.aheadBehindValue.ahead} ↓${this.aheadBehindValue.behind}` : '',
       this.branch.upstream ?? '',
       this.branch.isRemote ? 'remote' : ''
     ].filter(Boolean).join(' · ');
@@ -59,6 +63,7 @@ export class BranchGroupItem extends vscode.TreeItem {
 
 export class StashItem extends vscode.TreeItem {
   readonly contextValue = 'stash';
+  private fileCountValue?: number;
 
   constructor(readonly repositoryPath: string, readonly stash: Stash) {
     super(stash.message || stash.ref, vscode.TreeItemCollapsibleState.None);
@@ -68,9 +73,25 @@ export class StashItem extends vscode.TreeItem {
       title: 'View Stash Changes',
       arguments: [this]
     };
-    this.description = `${stash.ref}${stash.branch ? ` · ${stash.branch}` : ''}`;
+    this.updateDescription();
     this.tooltip = `${stash.ref} (${stash.hash})`;
     this.iconPath = new vscode.ThemeIcon('archive');
+  }
+
+  updateFileCount(count: number | undefined): void {
+    this.fileCountValue = count;
+    this.updateDescription();
+  }
+
+  private updateDescription(): void {
+    const fileLabel = this.fileCountValue === undefined
+      ? ''
+      : `${this.fileCountValue} ${this.fileCountValue === 1 ? 'file' : 'files'}`;
+    this.description = [
+      this.stash.ref,
+      this.stash.branch ?? '',
+      fileLabel
+    ].filter(Boolean).join(' · ');
   }
 }
 

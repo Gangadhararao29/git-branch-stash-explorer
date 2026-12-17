@@ -1,12 +1,19 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { BranchService } from './git/branchService';
+import { AheadBehind, BranchService, PullResult } from './git/branchService';
 import { getGitApi, GitApi, GitChangeStatus, GitRepository } from './git/gitApi';
 import { Stash, StashDropError, StashService } from './git/stashService';
 import { runGit } from './git/gitRunner';
 import { BranchTreeProvider } from './providers/branchTreeProvider';
 import { BranchItem, StashItem } from './providers/treeItems';
 import { StashTreeProvider } from './providers/stashTreeProvider';
+
+function runWithProgress<T>(title: string, task: (progress: vscode.Progress<{ message?: string; increment?: number }>) => Promise<T>): Thenable<T> {
+  return vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title, cancellable: false },
+    task
+  );
+}
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -169,7 +176,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     branchView.message = filter ? `Filter: ${filter}` : undefined;
     await vscode.commands.executeCommand('setContext', 'branchStashExplorer.branchFilterActive', Boolean(filter));
   };
+  const setStashFilter = async (value: string) => {
+    stashProvider.setFilter(value);
+    const filter = stashProvider.filter;
+    stashView.message = filter ? `Filter: ${filter}` : undefined;
+    await vscode.commands.executeCommand('setContext', 'branchStashExplorer.stashFilterActive', Boolean(filter));
+  };
   await vscode.commands.executeCommand('setContext', 'branchStashExplorer.branchFilterActive', false);
+  await vscode.commands.executeCommand('setContext', 'branchStashExplorer.stashFilterActive', false);
 
   context.subscriptions.push(
     vscode.commands.registerCommand('branchStashExplorer.refreshBranches', () => refreshBranches()),
@@ -185,16 +199,26 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand('branchStashExplorer.fetchRepository', async () => {
       const root = await chooseRepository('Choose a repository to fetch');
       if (!root) { return; }
+      const repoName = path.basename(root) || root;
       try {
-        await branchService.fetchRepository(root);
-        await vscode.window.showInformationMessage(`Fetched all configured remotes for ${path.basename(root)}.`);
+        await runWithProgress(`Fetching remotes for ${repoName}...`, () => branchService.fetchRepository(root));
+        await vscode.window.showInformationMessage(`Fetched all configured remotes for ${repoName}.`);
       } catch (error) {
-        await vscode.window.showErrorMessage(`Repository fetch failed: ${messageOf(error)}`);
+        await vscode.window.showErrorMessage(`Repository fetch failed for ${repoName}: ${messageOf(error)}`);
       } finally {
         updateViews(root);
       }
     }),
     vscode.commands.registerCommand('branchStashExplorer.refreshStashes', () => stashProvider.refresh()),
+    vscode.commands.registerCommand('branchStashExplorer.filterStashes', async () => {
+      const filter = await vscode.window.showInputBox({
+        prompt: 'Filter stashes by message or branch',
+        placeHolder: 'Leave empty to show all stashes',
+        value: stashProvider.filter
+      });
+      if (filter !== undefined) { await setStashFilter(filter); }
+    }),
+    vscode.commands.registerCommand('branchStashExplorer.clearStashFilter', () => setStashFilter('')),
     vscode.commands.registerCommand('branchStashExplorer.createBranch', async () => {
       const root = await chooseRepository('Choose a repository to create a branch in');
       if (!root) { return; }
@@ -214,7 +238,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         return;
       }
       try {
-        await branchService.checkout(item.repositoryPath, item.branch);
+        await runWithProgress(`Checking out ${item.branch.name}...`, () => branchService.checkout(item.repositoryPath, item.branch));
         updateViews(item.repositoryPath);
       } catch (error) {
         await vscode.window.showErrorMessage(`Could not checkout ${item.branch.name}: ${messageOf(error)}`);
@@ -227,7 +251,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         return;
       }
       try {
-        await branchService.fetch(item.repositoryPath, item.branch);
+        await runWithProgress(`Fetching remote updates for ${item.branch.name}...`, () => branchService.fetch(item.repositoryPath, item.branch));
         await vscode.window.showInformationMessage(`Fetched remote updates for ${item.branch.name}.`);
       } catch (error) {
         await vscode.window.showErrorMessage(`Fetch failed for ${item.branch.name}: ${messageOf(error)}`);
@@ -238,18 +262,26 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand('branchStashExplorer.pullBranch', async (argument: unknown) => {
       const item = selectedBranch(argument, branchView.selection);
       if (!item) {
-        await vscode.window.showInformationMessage('Select the checked-out local branch to pull.');
+        await vscode.window.showInformationMessage('Select a local branch with an upstream to pull.');
         return;
       }
-      if (!item.branch.isCurrent || item.branch.isRemote || !item.branch.upstream) {
-        await vscode.window.showInformationMessage('Pull is available only for the checked-out local branch with an upstream.');
+      if (item.branch.isRemote || !item.branch.upstream) {
+        await vscode.window.showInformationMessage('Pull Latest is available only for local branches with a configured upstream.');
         return;
       }
       try {
-        await branchService.pull(item.repositoryPath, item.branch);
-        await vscode.window.showInformationMessage(`Pulled updates for ${item.branch.name}.`);
+        const result: PullResult = await runWithProgress(
+          `Pulling latest for ${item.branch.name}...`,
+          () => branchService.pull(item.repositoryPath, item.branch)
+        );
+        const statusMessage = result === 'up-to-date'
+          ? `${item.branch.name} is already up to date.`
+          : result === 'ahead'
+            ? `${item.branch.name} is ahead of its upstream; no fast-forward updates to pull.`
+            : `Pulled updates for ${item.branch.name}.`;
+        await vscode.window.showInformationMessage(statusMessage);
       } catch (error) {
-        await vscode.window.showErrorMessage(`Pull failed for ${item.branch.name}: ${messageOf(error)}`);
+        await vscode.window.showErrorMessage(`Pull Latest failed for ${item.branch.name}: ${messageOf(error)}`);
       } finally {
         updateViews(item.repositoryPath);
       }
@@ -424,16 +456,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (confirmation !== action) { return; }
 
     try {
-      await branchService[operation](item.repositoryPath, item.branch, current);
+      await runWithProgress(
+        operation === 'merge'
+          ? `Merging "${item.branch.name}" into "${current}"...`
+          : `Rebasing "${current}" onto "${item.branch.name}"...`,
+        () => branchService[operation](item.repositoryPath, item.branch, current)
+      );
       await vscode.window.showInformationMessage(`${operation === 'merge' ? 'Merged' : 'Rebased'} successfully.`);
     } catch (error) {
       const details = messageOf(error);
-      if (/conflict|could not apply|unmerged|would be overwritten/i.test(details)) {
+      if (/conflict|could not apply|unmerged|would be overwritten|merge_head|rebase-merge|rebase-apply|already a rebase/i.test(details)) {
         await vscode.window.showWarningMessage(
           `${action} stopped: ${details} No automatic abort or reset was run; resolve the state manually.`
         );
       } else {
-        await vscode.window.showErrorMessage(`${action} failed: ${details}`);
+        await vscode.window.showErrorMessage(`${action} failed in ${path.basename(item.repositoryPath)}: ${details}`);
       }
     } finally {
       updateViews(item.repositoryPath);
@@ -442,17 +479,41 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   async function deleteBranches(items: BranchItem[], force: boolean): Promise<void> {
     const eligible = items.filter((item) => !item.branch.isRemote && !item.branch.isCurrent);
-    const skipped = items.length - eligible.length;
+    const skippedItems = items.filter((item) => item.branch.isRemote || item.branch.isCurrent);
+    const skipped = skippedItems.length;
     if (eligible.length === 0) {
       await vscode.window.showInformationMessage('No eligible local branches are selected.');
       return;
     }
-    const names = eligible.map((item) => `${path.basename(item.repositoryPath)}: ${item.branch.name}`);
+
+    const aheadBehindByRepo = new Map<string, ReadonlyMap<string, AheadBehind>>();
+    const repoPaths = [...new Set(eligible.map((item) => item.repositoryPath))];
+    await Promise.all(repoPaths.map(async (repoPath) => {
+      try {
+        aheadBehindByRepo.set(repoPath, await branchService.getAheadBehind(repoPath));
+      } catch {
+        // Ahead/behind counts are optional metadata in confirmation dialogs.
+      }
+    }));
+
+    const details = eligible.map((item) => {
+      const repoName = path.basename(item.repositoryPath) || item.repositoryPath;
+      const counts = item.aheadBehind ?? aheadBehindByRepo.get(item.repositoryPath)?.get(item.branch.name);
+      const statusParts = [
+        item.branch.isCurrent ? 'current' : 'non-current',
+        item.branch.upstream ? `upstream: ${item.branch.upstream}` : 'no upstream',
+        counts ? `↑${counts.ahead} ↓${counts.behind}` : ''
+      ].filter(Boolean);
+      return `• ${repoName} — ${item.branch.name} (${statusParts.join(', ')})`;
+    });
+    const skippedSummary = skipped > 0
+      ? `\nSkipped ${skipped} branch(es): ${skippedItems.map((item) => `${path.basename(item.repositoryPath) || item.repositoryPath}: ${item.branch.name} (${item.branch.isCurrent ? 'current' : 'remote'})`).join(', ')}`
+      : '';
     const title = force
       ? `Force delete ${eligible.length} selected branch(es)?`
       : `Delete ${eligible.length} selected branch(es)?`;
     const answer = await vscode.window.showWarningMessage(
-      `${title}\n${names.join('\n')}${skipped ? `\n${skipped} remote or current branch(es) will be skipped.` : ''}`,
+      `${title}\n${details.join('\n')}${skippedSummary}`,
       { modal: true },
       force ? 'Force Delete' : 'Delete'
     );
@@ -460,18 +521,29 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
     const failures: string[] = [];
     let succeeded = 0;
-    for (const item of eligible) {
-      try {
-        await branchService.delete(item.repositoryPath, item.branch, force);
-        succeeded++;
-      } catch (error) {
-        failures.push(`${item.branch.name}: ${messageOf(error)}`);
+    await runWithProgress(
+      force ? `Force deleting ${eligible.length} branch(es)...` : `Deleting ${eligible.length} branch(es)...`,
+      async (progress) => {
+        for (let index = 0; index < eligible.length; index++) {
+          const item = eligible[index];
+          const repoName = path.basename(item.repositoryPath) || item.repositoryPath;
+          progress.report({
+            message: `${index + 1}/${eligible.length}: ${repoName} / ${item.branch.name}`,
+            increment: 100 / eligible.length
+          });
+          try {
+            await branchService.delete(item.repositoryPath, item.branch, force);
+            succeeded++;
+          } catch (error) {
+            failures.push(`${repoName} / ${item.branch.name}: ${messageOf(error)}`);
+          }
+        }
       }
-    }
+    );
     updateViews();
     const summary = `${succeeded} branch(es) deleted; ${skipped} skipped; ${failures.length} failed.`;
     if (failures.length) {
-      await vscode.window.showWarningMessage(`${summary} ${failures.join(' | ')}`);
+      await vscode.window.showWarningMessage(`${summary}\n${failures.join('\n')}`);
     } else {
       await vscode.window.showInformationMessage(summary);
     }
@@ -479,7 +551,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   async function runStashOperation(item: StashItem, operation: 'apply' | 'pop'): Promise<void> {
     try {
-      await stashService[operation](item.repositoryPath, item.stash);
+      await runWithProgress(
+        `${operation === 'apply' ? 'Applying' : 'Popping'} ${item.stash.ref}...`,
+        () => stashService[operation](item.repositoryPath, item.stash)
+      );
     } catch (error) {
       await vscode.window.showErrorMessage(`Could not ${operation} ${item.stash.ref}: ${messageOf(error)}`);
     }
@@ -507,16 +582,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
     const failures: string[] = [];
     let succeeded = 0;
-    for (const [root, stashes] of groups) {
-      try {
-        succeeded += await stashService.dropMany(root, stashes);
-      } catch (error) {
-        failures.push(`${path.basename(root)}: ${messageOf(error)}`);
-        if (error instanceof StashDropError) {
-          succeeded += error.deleted;
+    await runWithProgress(`Deleting ${items.length} stash(es)...`, async (progress) => {
+      let processedGroups = 0;
+      for (const [root, stashes] of groups) {
+        const repoName = path.basename(root) || root;
+        progress.report({
+          message: `${++processedGroups}/${groups.size}: ${repoName}`,
+          increment: 100 / groups.size
+        });
+        try {
+          succeeded += await stashService.dropMany(root, stashes);
+        } catch (error) {
+          failures.push(`${repoName}: ${messageOf(error)}`);
+          if (error instanceof StashDropError) {
+            succeeded += error.deleted;
+          }
         }
       }
-    }
+    });
     stashProvider.refresh();
     const summary = `${succeeded} stash(es) deleted; ${failures.length} repository group(s) failed.`;
     if (failures.length) {

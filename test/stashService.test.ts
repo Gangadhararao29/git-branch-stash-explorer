@@ -112,4 +112,26 @@ suite('Stash parsing', () => {
       }
     }
   });
+
+  test('counts changed tracked and untracked files per stash without changing the working tree', async () => {
+    const root = createTemporaryRepository();
+    try {
+      fs.writeFileSync(path.join(root, 'tracked.txt'), 'change 1\n');
+      fs.writeFileSync(path.join(root, 'extra.txt'), 'untracked change\n');
+      git(root, ['stash', 'push', '-u', '-m', 'two files']);
+
+      fs.writeFileSync(path.join(root, 'tracked.txt'), 'change 2\n');
+      git(root, ['stash', 'push', '-m', 'one file']);
+
+      const service = new StashService();
+      const stashes = await service.list(root);
+      const counts = await service.getFileCounts(root, stashes);
+
+      assert.strictEqual(counts.get(stashes[0].hash), 1);
+      assert.strictEqual(counts.get(stashes[1].hash), 2);
+      assert.strictEqual(git(root, ['status', '--porcelain']), '');
+    } finally {
+      removeTemporaryRepository(root);
+    }
+  });
 });
