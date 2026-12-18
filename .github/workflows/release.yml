@@ -1,0 +1,47 @@
+name: Build and update release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      # Real-Git service tests (no VS Code host needed)
+      - run: npm test
+
+      - name: Package VSIX
+        run: npx @vscode/vsce package -o git-branch-stash-explorer.vsix
+
+      - name: Create or update release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="v$VERSION"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" git-branch-stash-explorer.vsix --clobber
+          else
+            gh release create "$TAG" git-branch-stash-explorer.vsix \
+              --target "$GITHUB_SHA" \
+              --title "$TAG" \
+              --notes "Automated build from main"
+          fi
