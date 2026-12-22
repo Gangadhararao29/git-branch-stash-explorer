@@ -2,10 +2,11 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { RefreshCoordinator } from '../src/core/refreshCoordinator';
 import { BranchService } from '../src/git/branchService';
 import { classifyGitError } from '../src/git/gitErrors';
 import { GitExecutionError, runGit, runGitDetailed } from '../src/git/gitRunner';
-import { assertNoGitOperationInProgress, detectGitOperationState } from '../src/git/gitState';
+import { assertNoGitOperationInProgress, detectGitOperationState, resolveGitDirectory } from '../src/git/gitState';
 import { StashService } from '../src/git/stashService';
 import {
   createChildCommit,
@@ -15,34 +16,158 @@ import {
 } from './gitTestUtils';
 
 suite('Reliability and Phase 4 features', () => {
-  test('supports command cancellation via AbortSignal', async () => {
+  test('supports command cancellation before and after process start', async () => {
     const root = createTemporaryRepository();
     try {
-      const controller = new AbortController();
-      controller.abort();
+      const preAborted = new AbortController();
+      preAborted.abort();
       await assert.rejects(
-        runGitDetailed(root, ['status'], { signal: controller.signal }),
+        runGitDetailed(root, ['status'], { signal: preAborted.signal }),
         (error: unknown) =>
           error instanceof GitExecutionError &&
           error.cancelled === true &&
           error.timedOut === false
+      );
+
+      const runningController = new AbortController();
+      const promise = runGitDetailed(
+        root,
+        ['-e', 'setTimeout(() => {}, 5000)'],
+        { executable: process.execPath, signal: runningController.signal, timeoutMs: 5000 }
+      );
+      setTimeout(() => runningController.abort(), 40);
+      await assert.rejects(
+        promise,
+        (error: unknown) =>
+          error instanceof GitExecutionError &&
+          error.cancelled === true &&
+          error.timedOut === false &&
+          error.exitCode === null
       );
     } finally {
       removeTemporaryRepository(root);
     }
   });
 
-  test('supports configurable timeouts on Git commands', async () => {
+  test('enforces deterministic timeouts, missing executable handling, and maxBuffer limits', async () => {
     const root = createTemporaryRepository();
     try {
       await assert.rejects(
-        runGitDetailed(root, ['rev-list', '--all'], { timeoutMs: 1 }),
+        runGitDetailed(
+          root,
+          ['-e', 'setTimeout(() => {}, 5000)'],
+          { executable: process.execPath, timeoutMs: 40 }
+        ),
         (error: unknown) =>
           error instanceof GitExecutionError &&
-          (error.timedOut === true || error.exitCode === 0)
+          error.timedOut === true &&
+          error.cancelled === false &&
+          error.exitCode === null
+      );
+
+      await assert.rejects(
+        runGitDetailed(root, ['--version'], { executable: 'nonexistent-git-binary-xyz' }),
+        (error: unknown) =>
+          error instanceof GitExecutionError &&
+          error.systemCode === 'ENOENT' &&
+          classifyGitError(error).kind === 'missing-git'
+      );
+
+      await assert.rejects(
+        runGitDetailed(
+          root,
+          ['-e', 'process.stdout.write("x".repeat(4096))'],
+          { executable: process.execPath, maxBuffer: 256 }
+        ),
+        (error: unknown) =>
+          error instanceof GitExecutionError &&
+          error.timedOut === false &&
+          error.cancelled === false &&
+          /maxBuffer/i.test(error.message)
       );
     } finally {
       removeTemporaryRepository(root);
+    }
+  });
+
+  test('batches rapid refresh events, enforces max delay, and cancels timers on disposal', async () => {
+    const calls: (readonly string[] | undefined)[] = [];
+    const coordinator = new RefreshCoordinator((paths) => calls.push(paths), 40, 100);
+    try {
+      coordinator.schedule('repo-a');
+      coordinator.schedule('repo-a');
+      coordinator.schedule('repo-b');
+      await new Promise((resolve) => setTimeout(resolve, 70));
+      assert.strictEqual(calls.length, 1);
+      assert.deepStrictEqual(calls[0], ['repo-a', 'repo-b']);
+
+      // Continuous stream of events every 20ms must still flush due to maxDelayMs (100ms).
+      calls.length = 0;
+      const interval = setInterval(() => coordinator.schedule('repo-a'), 20);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      } finally {
+        clearInterval(interval);
+      }
+      assert.ok(calls.length >= 1, 'Max delay must prevent refresh starvation under continuous events.');
+    } finally {
+      coordinator.dispose();
+    }
+
+    // Disposal cancels pending timers and ignores subsequent schedule calls.
+    const disposedCalls: (readonly string[] | undefined)[] = [];
+    const disposedCoordinator = new RefreshCoordinator((paths) => disposedCalls.push(paths), 30, 80);
+    disposedCoordinator.schedule('repo-c');
+    disposedCoordinator.dispose();
+    disposedCoordinator.schedule('repo-d');
+    await new Promise((resolve) => setTimeout(resolve, 110));
+    assert.strictEqual(disposedCalls.length, 0);
+  });
+
+  test('resolves .git file-based repositories and linked worktree operation states', async () => {
+    const separateGitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-branch-stash-sep-'));
+    fs.rmSync(separateGitDir, { recursive: true, force: true });
+    const separateRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'git-branch-stash-sep-repo-'));
+    const worktreeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-branch-stash-wt-state-'));
+    fs.rmSync(worktreeDir, { recursive: true, force: true });
+    const branchService = new BranchService();
+    const stashService = new StashService();
+    try {
+      git(separateRepo, ['init', '-q', '-b', 'main', `--separate-git-dir=${separateGitDir}`]);
+      git(separateRepo, ['config', 'user.email', 'tests@example.invalid']);
+      git(separateRepo, ['config', 'user.name', 'Extension Tests']);
+      fs.writeFileSync(path.join(separateRepo, 'tracked.txt'), 'initial\n');
+      git(separateRepo, ['add', 'tracked.txt']);
+      git(separateRepo, ['commit', '-q', '-m', 'initial']);
+
+      assert.ok(fs.statSync(path.join(separateRepo, '.git')).isFile(), '.git must be a file for separate-git-dir');
+      const resolvedMainGitDir = await resolveGitDirectory(separateRepo);
+      assert.strictEqual(path.resolve(resolvedMainGitDir).toLowerCase(), path.resolve(separateGitDir).toLowerCase());
+      assert.strictEqual((await branchService.list(separateRepo)).length, 1);
+      assert.strictEqual((await stashService.list(separateRepo)).length, 0);
+
+      // Linked worktree operation state detection
+      git(separateRepo, ['branch', 'wt-state']);
+      git(separateRepo, ['worktree', 'add', '-q', worktreeDir, 'wt-state']);
+      const worktreeGitDir = await resolveGitDirectory(worktreeDir);
+      assert.notStrictEqual(
+        path.resolve(worktreeGitDir).toLowerCase(),
+        path.resolve(separateGitDir).toLowerCase()
+      );
+      assert.strictEqual(await detectGitOperationState(worktreeDir), 'none');
+      fs.writeFileSync(path.join(worktreeGitDir, 'MERGE_HEAD'), 'deadbeef\n');
+      assert.strictEqual(await detectGitOperationState(worktreeDir), 'merge');
+      assert.strictEqual(await detectGitOperationState(separateRepo), 'none');
+      fs.rmSync(path.join(worktreeGitDir, 'MERGE_HEAD'), { force: true });
+    } finally {
+      try {
+        git(separateRepo, ['worktree', 'remove', '--force', worktreeDir]);
+      } catch {
+        // Ignore cleanup error.
+      }
+      removeTemporaryRepository(worktreeDir);
+      removeTemporaryRepository(separateRepo);
+      removeTemporaryRepository(separateGitDir);
     }
   });
 

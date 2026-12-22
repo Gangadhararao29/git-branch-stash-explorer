@@ -22,6 +22,7 @@ export class BranchTreeProvider implements vscode.TreeDataProvider<BranchTreeIte
   private repositories: readonly string[] = [];
   private generation = 0;
   private readonly countResults = new Map<string, ReadonlyMap<string, AheadBehind>>();
+  private readonly pendingCountRequests = new Map<string, Promise<ReadonlyMap<string, AheadBehind>>>();
   private readonly branchListCache = new Map<string, Promise<Branch[]>>();
   private filterText = '';
 
@@ -44,8 +45,38 @@ export class BranchTreeProvider implements vscode.TreeDataProvider<BranchTreeIte
   refresh(): void {
     this.generation++;
     this.countResults.clear();
+    this.pendingCountRequests.clear();
     this.branchListCache.clear();
     this.changed.fire(undefined);
+  }
+
+  private getOrFetchAheadBehind(
+    repositoryPath: string,
+    generation: number
+  ): Promise<ReadonlyMap<string, AheadBehind>> {
+    const existing = this.pendingCountRequests.get(repositoryPath);
+    if (existing) {
+      return existing;
+    }
+    const request = this.service.getAheadBehind(repositoryPath).then(
+      (counts) => {
+        if (this.pendingCountRequests.get(repositoryPath) === request) {
+          this.pendingCountRequests.delete(repositoryPath);
+        }
+        if (generation === this.generation) {
+          this.countResults.set(repositoryPath, counts);
+        }
+        return counts;
+      },
+      (error) => {
+        if (this.pendingCountRequests.get(repositoryPath) === request) {
+          this.pendingCountRequests.delete(repositoryPath);
+        }
+        throw error;
+      }
+    );
+    this.pendingCountRequests.set(repositoryPath, request);
+    return request;
   }
 
   getTreeItem(item: BranchTreeItem): vscode.TreeItem {
@@ -91,8 +122,11 @@ export class BranchTreeProvider implements vscode.TreeDataProvider<BranchTreeIte
           new BranchGroupItem(repositoryPath, false, localCount),
           new BranchGroupItem(repositoryPath, true, remoteCount)
         ];
-      } catch (error) {
-        return [new ErrorItem(`Unable to load branches: ${String(error)}`)];
+      } catch {
+        return [
+          new BranchGroupItem(repositoryPath, false),
+          new BranchGroupItem(repositoryPath, true)
+        ];
       }
     }
 
@@ -108,7 +142,10 @@ export class BranchTreeProvider implements vscode.TreeDataProvider<BranchTreeIte
             new EmptyItem(
               this.filterText
                 ? `No matching ${element.isRemote ? 'remote' : 'local'} branches`
-                : `No ${element.isRemote ? 'remote' : 'local'} branches`
+                : `No ${element.isRemote ? 'remote' : 'local'} branches`,
+              this.filterText
+                ? 'Clear the branch filter to see all branches.'
+                : undefined
             )
           ];
         }
@@ -122,12 +159,11 @@ export class BranchTreeProvider implements vscode.TreeDataProvider<BranchTreeIte
             }
           } else {
             const generation = this.generation;
-            void this.service.getAheadBehind(element.repositoryPath).then(
+            void this.getOrFetchAheadBehind(element.repositoryPath, generation).then(
               (counts) => {
                 if (generation !== this.generation) {
                   return;
                 }
-                this.countResults.set(element.repositoryPath, counts);
                 for (const item of branches) {
                   item.updateAheadBehind(counts.get(item.branch.name));
                   this.changed.fire(item);
@@ -167,11 +203,12 @@ export class BranchTreeProvider implements vscode.TreeDataProvider<BranchTreeIte
     return this.repositories.map((repoPath) => {
       const name = path.basename(repoPath) || repoPath;
       const duplicateName = (nameCounts.get(name) ?? 0) > 1;
+      const parentName = path.basename(path.dirname(repoPath)) || repoPath;
       return new RepositoryItem(
         repoPath,
         name,
         'branchRepository',
-        duplicateName ? repoPath : undefined
+        duplicateName ? parentName : undefined
       );
     });
   }

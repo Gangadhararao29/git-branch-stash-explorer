@@ -6,6 +6,64 @@ import { BranchService } from '../src/git/branchService';
 import { StashService } from '../src/git/stashService';
 import { createTemporaryRepository, git, removeTemporaryRepository } from './gitTestUtils';
 
+interface OperationMetrics {
+  readonly elapsedMs: number;
+  readonly gitProcesses: number;
+  readonly branchListMs: number;
+  readonly aheadBehindMs: number;
+  readonly stashListMs: number;
+  readonly stashFileCountsMs: number;
+  readonly heapDeltaMB: number;
+}
+
+async function measurePass(
+  repos: readonly string[],
+  branchService: BranchService,
+  stashService: StashService,
+  getCount: () => number,
+  resetCount: () => void
+): Promise<OperationMetrics> {
+  resetCount();
+  const memBefore = process.memoryUsage().heapUsed;
+  const totalStart = performance.now();
+
+  let branchListMs = 0;
+  let aheadBehindMs = 0;
+  let stashListMs = 0;
+  let stashFileCountsMs = 0;
+
+  for (const root of repos) {
+    let t0 = performance.now();
+    await branchService.list(root);
+    branchListMs += performance.now() - t0;
+
+    t0 = performance.now();
+    await branchService.getAheadBehind(root);
+    aheadBehindMs += performance.now() - t0;
+
+    t0 = performance.now();
+    const stashes = await stashService.list(root);
+    stashListMs += performance.now() - t0;
+
+    t0 = performance.now();
+    await stashService.getFileCounts(root, stashes);
+    stashFileCountsMs += performance.now() - t0;
+  }
+
+  const elapsedMs = performance.now() - totalStart;
+  const memAfter = process.memoryUsage().heapUsed;
+
+  return {
+    elapsedMs: Number(elapsedMs.toFixed(1)),
+    gitProcesses: getCount(),
+    branchListMs: Number(branchListMs.toFixed(1)),
+    aheadBehindMs: Number(aheadBehindMs.toFixed(1)),
+    stashListMs: Number(stashListMs.toFixed(1)),
+    stashFileCountsMs: Number(stashFileCountsMs.toFixed(1)),
+    heapDeltaMB: Number(((memAfter - memBefore) / (1024 * 1024)).toFixed(2))
+  };
+}
+
 async function main(): Promise<void> {
   const repos: string[] = [];
   try {
@@ -50,26 +108,32 @@ async function main(): Promise<void> {
 
     const branchService = new InstrumentedBranchService();
     const stashService = new InstrumentedStashService();
-    const memBefore = process.memoryUsage().heapUsed;
-    const start = performance.now();
 
-    for (const root of repos) {
-      await branchService.list(root);
-      await branchService.getAheadBehind(root);
-      const stashes = await stashService.list(root);
-      await stashService.getFileCounts(root, stashes);
-    }
+    const coldCache = await measurePass(
+      repos,
+      branchService,
+      stashService,
+      () => gitProcessCount,
+      () => { gitProcessCount = 0; }
+    );
 
-    const elapsedMs = performance.now() - start;
-    const memAfter = process.memoryUsage().heapUsed;
+    const warmCache = await measurePass(
+      repos,
+      branchService,
+      stashService,
+      () => gitProcessCount,
+      () => { gitProcessCount = 0; }
+    );
+
     console.log(JSON.stringify({
-      repositories: repos.length,
-      localBranchesPerRepo: 501,
-      remoteBranchesPerRepo: 500,
-      stashesPerRepo: 100,
-      elapsedMs: Number(elapsedMs.toFixed(1)),
-      gitProcesses: gitProcessCount,
-      heapDeltaMB: Number(((memAfter - memBefore) / (1024 * 1024)).toFixed(2))
+      scale: {
+        repositories: repos.length,
+        localBranchesPerRepo: 501,
+        remoteBranchesPerRepo: 500,
+        stashesPerRepo: 100
+      },
+      coldCache,
+      warmCache
     }, null, 2));
   } finally {
     for (const root of repos) {

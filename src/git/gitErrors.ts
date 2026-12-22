@@ -75,7 +75,7 @@ export function classifyGitError(error: unknown): ClassifiedGitError {
     };
   }
 
-  if (/conflict|could not apply|unmerged|needs merge/i.test(lower)) {
+  if (/conflict|could not apply|needs merge/i.test(lower) || (/\bunmerged\b/i.test(lower) && !/has unmerged changes/i.test(lower))) {
     return {
       kind: 'conflict',
       message: text,

@@ -2,7 +2,9 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { getGitApi } from '../src/git/gitApi';
+import { getGitApi, GitApi, GitRepository } from '../src/git/gitApi';
+import { RefreshCoordinator } from '../src/core/refreshCoordinator';
+import { RepositoryManager } from '../src/core/repositoryManager';
 import { BranchService } from '../src/git/branchService';
 import { StashService } from '../src/git/stashService';
 import { BranchItem, StashItem } from '../src/providers/treeItems';
@@ -586,6 +588,78 @@ suite('Extension activation', () => {
       });
     } finally {
       await vscode.commands.executeCommand('git.close', vscode.Uri.file(root));
+    }
+  });
+
+  test('manages repository lifecycle, linked worktrees, and pending watcher disposal cleanly', async () => {
+    assert.ok(process.env.GIT_BRANCH_STASH_TEST_ROOT);
+    const root = createTemporaryRepository(process.env.GIT_BRANCH_STASH_TEST_ROOT);
+    const worktreeDir = fs.mkdtempSync(path.join(process.env.GIT_BRANCH_STASH_TEST_ROOT, 'rm-wt-'));
+    fs.rmSync(worktreeDir, { recursive: true, force: true });
+    git(root, ['branch', 'wt-branch']);
+    git(root, ['worktree', 'add', '-q', worktreeDir, 'wt-branch']);
+
+    const onDidOpen = new vscode.EventEmitter<GitRepository>();
+    const onDidClose = new vscode.EventEmitter<GitRepository>();
+    const makeRepo = (repoPath: string): GitRepository => {
+      const stateEmitter = new vscode.EventEmitter<void>();
+      return {
+        rootUri: vscode.Uri.file(repoPath),
+        state: { onDidChange: stateEmitter.event },
+        diffBetween: async () => []
+      };
+    };
+
+    const mockApi: GitApi = {
+      repositories: [],
+      onDidOpenRepository: onDidOpen.event,
+      onDidCloseRepository: onDidClose.event,
+      getRepository: () => null,
+      openRepository: async () => null,
+      toGitUri: (uri) => uri
+    };
+
+    const refreshed: (readonly string[] | undefined)[] = [];
+    const coordinator = new RefreshCoordinator((paths) => refreshed.push(paths), 20, 60);
+    const manager = new RepositoryManager(mockApi, coordinator);
+    try {
+      manager.initialize();
+
+      // Open and immediately close while async watcher initialization is pending.
+      const mainRepo = makeRepo(root);
+      onDidOpen.fire(mainRepo);
+      const pendingContext = manager.getContext(root);
+      assert.ok(pendingContext);
+      onDidClose.fire(mainRepo);
+      assert.strictEqual(pendingContext.isDisposed, true);
+      assert.strictEqual(manager.getContext(root), undefined);
+
+      // Open linked worktree and allow watcher setup to complete.
+      const wtRepo = makeRepo(worktreeDir);
+      onDidOpen.fire(wtRepo);
+      const wtContext = manager.getContext(worktreeDir);
+      assert.ok(wtContext);
+
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      assert.strictEqual(wtContext.isWorktree, true);
+      assert.ok(wtContext.gitDir);
+      assert.ok(wtContext.commonGitDir);
+      assert.notStrictEqual(wtContext.gitDir?.toLowerCase(), wtContext.commonGitDir?.toLowerCase());
+
+      onDidClose.fire(wtRepo);
+      assert.strictEqual(wtContext.isDisposed, true);
+      assert.deepStrictEqual(manager.getRepositoryPaths(), []);
+    } finally {
+      manager.dispose();
+      coordinator.dispose();
+      onDidOpen.dispose();
+      onDidClose.dispose();
+      try {
+        git(root, ['worktree', 'remove', '--force', worktreeDir]);
+      } catch {
+        // Ignore cleanup error.
+      }
+      fs.rmSync(worktreeDir, { recursive: true, force: true });
     }
   });
 });

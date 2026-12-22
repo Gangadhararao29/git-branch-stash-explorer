@@ -398,4 +398,95 @@ suite("Tree repository grouping", () => {
       "branchRemote",
     );
   });
+
+  test("reuses in-flight metadata requests and retries after failure without starting unexpanded repo work", async () => {
+    let aheadBehindCalls = 0;
+    let shouldFailAheadBehind = true;
+    let resolveAheadBehind!: (counts: ReadonlyMap<string, AheadBehind>) => void;
+
+    class TestBranchService extends BranchService {
+      override async list() {
+        return [
+          { name: "main", isRemote: false, isCurrent: true, upstream: "origin/main" },
+        ];
+      }
+
+      override getAheadBehind() {
+        aheadBehindCalls++;
+        if (shouldFailAheadBehind) {
+          return Promise.reject(new Error("transient failure"));
+        }
+        return new Promise<ReadonlyMap<string, AheadBehind>>((resolve) => {
+          resolveAheadBehind = resolve;
+        });
+      }
+    }
+
+    let fileCountCalls = 0;
+    let shouldFailFileCounts = true;
+    let resolveFileCounts!: (counts: ReadonlyMap<string, number>) => void;
+
+    class TestStashService extends StashService {
+      override async list() {
+        return [{ ref: "stash@{0}", hash: "h0", message: "wip", index: 0 }];
+      }
+
+      override getFileCounts() {
+        fileCountCalls++;
+        if (shouldFailFileCounts) {
+          return Promise.reject(new Error("transient stash failure"));
+        }
+        return new Promise<ReadonlyMap<string, number>>((resolve) => {
+          resolveFileCounts = resolve;
+        });
+      }
+    }
+
+    const branches = new BranchTreeProvider(new TestBranchService());
+    const stashes = new StashTreeProvider(new TestStashService());
+    try {
+      branches.setRepositories(["C:\\repositories\\first", "C:\\repositories\\second"]);
+      stashes.setRepositories(["C:\\repositories\\first", "C:\\repositories\\second"]);
+
+      // Top-level repository listing must not start metadata work for unexpanded repos.
+      await branches.getChildren();
+      await stashes.getChildren();
+      assert.strictEqual(aheadBehindCalls, 0);
+      assert.strictEqual(fileCountCalls, 0);
+
+      const localGroup = new BranchGroupItem("C:\\repositories\\first", false);
+      const firstRepo = new RepositoryItem("C:\\repositories\\first", "first", "stashRepository");
+
+      // Failure clears pending entry so retry is possible.
+      await branches.getChildren(localGroup);
+      await stashes.getChildren(firstRepo);
+      await Promise.resolve();
+      assert.strictEqual(aheadBehindCalls, 1);
+      assert.strictEqual(fileCountCalls, 1);
+
+      shouldFailAheadBehind = false;
+      shouldFailFileCounts = false;
+
+      // Repeated getChildren while in-flight reuses the pending promise.
+      const branchItems1 = await branches.getChildren(localGroup);
+      const branchItems2 = await branches.getChildren(localGroup);
+      const stashItems1 = await stashes.getChildren(firstRepo);
+      const stashItems2 = await stashes.getChildren(firstRepo);
+      assert.strictEqual(aheadBehindCalls, 2);
+      assert.strictEqual(fileCountCalls, 2);
+
+      resolveAheadBehind(new Map([["main", { ahead: 1, behind: 0 }]]));
+      resolveFileCounts(new Map([["h0", 2]]));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      assert.strictEqual((branchItems1[0] as BranchItem).aheadBehind?.ahead, 1);
+      assert.strictEqual((branchItems2[0] as BranchItem).aheadBehind?.ahead, 1);
+      assert.ok(String(stashItems1[0].description).includes("2 files"));
+      assert.ok(String(stashItems2[0].description).includes("2 files"));
+    } finally {
+      branches.dispose();
+      stashes.dispose();
+    }
+  });
 });

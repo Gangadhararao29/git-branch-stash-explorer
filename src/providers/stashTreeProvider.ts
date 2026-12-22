@@ -1,6 +1,6 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { StashService } from '../git/stashService';
+import { Stash, StashService } from '../git/stashService';
 import { EmptyItem, ErrorItem, RepositoryItem, StashItem } from './treeItems';
 
 export type StashTreeItem = RepositoryItem | StashItem | EmptyItem | ErrorItem;
@@ -11,6 +11,8 @@ export class StashTreeProvider implements vscode.TreeDataProvider<StashTreeItem>
   private repositories: readonly string[] = [];
   private generation = 0;
   private readonly countResults = new Map<string, ReadonlyMap<string, number>>();
+  private readonly pendingCountRequests = new Map<string, Promise<ReadonlyMap<string, number>>>();
+  private readonly stashListCache = new Map<string, Promise<Stash[]>>();
   private filterText = '';
 
   constructor(private readonly service: StashService) {}
@@ -32,11 +34,59 @@ export class StashTreeProvider implements vscode.TreeDataProvider<StashTreeItem>
   refresh(): void {
     this.generation++;
     this.countResults.clear();
+    this.pendingCountRequests.clear();
+    this.stashListCache.clear();
     this.changed.fire(undefined);
   }
 
   getTreeItem(item: StashTreeItem): vscode.TreeItem {
     return item;
+  }
+
+  private getStashes(repositoryPath: string): Promise<Stash[]> {
+    const cached = this.stashListCache.get(repositoryPath);
+    if (cached) {
+      return cached;
+    }
+    const promise = this.service.list(repositoryPath);
+    this.stashListCache.set(repositoryPath, promise);
+    void promise.catch(() => {
+      if (this.stashListCache.get(repositoryPath) === promise) {
+        this.stashListCache.delete(repositoryPath);
+      }
+    });
+    return promise;
+  }
+
+  private getOrFetchFileCounts(
+    repositoryPath: string,
+    stashes: readonly Stash[],
+    generation: number
+  ): Promise<ReadonlyMap<string, number>> {
+    const requestKey = `${repositoryPath}\0${this.filterText}`;
+    const existing = this.pendingCountRequests.get(requestKey);
+    if (existing) {
+      return existing;
+    }
+    const request = this.service.getFileCounts(repositoryPath, stashes).then(
+      (counts) => {
+        if (this.pendingCountRequests.get(requestKey) === request) {
+          this.pendingCountRequests.delete(requestKey);
+        }
+        if (generation === this.generation) {
+          this.countResults.set(repositoryPath, counts);
+        }
+        return counts;
+      },
+      (error) => {
+        if (this.pendingCountRequests.get(requestKey) === request) {
+          this.pendingCountRequests.delete(requestKey);
+        }
+        throw error;
+      }
+    );
+    this.pendingCountRequests.set(requestKey, request);
+    return request;
   }
 
   async getChildren(element?: StashTreeItem): Promise<StashTreeItem[]> {
@@ -53,7 +103,7 @@ export class StashTreeProvider implements vscode.TreeDataProvider<StashTreeItem>
 
     if (repositoryPath !== undefined) {
       try {
-        const allStashes = await this.service.list(repositoryPath);
+        const allStashes = await this.getStashes(repositoryPath);
         const filteredStashes = this.filterText
           ? allStashes.filter(
               (stash) =>
@@ -65,7 +115,10 @@ export class StashTreeProvider implements vscode.TreeDataProvider<StashTreeItem>
         if (filteredStashes.length === 0) {
           return [
             new EmptyItem(
-              this.filterText ? 'No matching stashes' : 'No stashes'
+              this.filterText ? 'No matching stashes' : 'No stashes',
+              this.filterText
+                ? 'Clear the stash filter to see all stashes.'
+                : 'Use Create Stash to save uncommitted changes.'
             )
           ];
         }
@@ -78,12 +131,11 @@ export class StashTreeProvider implements vscode.TreeDataProvider<StashTreeItem>
           }
         } else if (filteredStashes.length > 0) {
           const generation = this.generation;
-          void this.service.getFileCounts(repositoryPath, filteredStashes).then(
+          void this.getOrFetchFileCounts(repositoryPath, filteredStashes, generation).then(
             (counts) => {
               if (generation !== this.generation) {
                 return;
               }
-              this.countResults.set(repositoryPath, counts);
               for (const item of items) {
                 item.updateFileCount(counts.get(item.stash.hash));
                 this.changed.fire(item);
@@ -122,11 +174,12 @@ export class StashTreeProvider implements vscode.TreeDataProvider<StashTreeItem>
     return this.repositories.map((repoPath) => {
       const name = path.basename(repoPath) || repoPath;
       const duplicateName = (nameCounts.get(name) ?? 0) > 1;
+      const parentName = path.basename(path.dirname(repoPath)) || repoPath;
       return new RepositoryItem(
         repoPath,
         name,
         'stashRepository',
-        duplicateName ? repoPath : undefined
+        duplicateName ? parentName : undefined
       );
     });
   }

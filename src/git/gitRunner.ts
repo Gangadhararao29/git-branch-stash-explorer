@@ -7,6 +7,7 @@ export interface GitRunOptions {
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly maxBuffer?: number;
+  readonly executable?: string;
 }
 
 export interface GitErrorDetails {
@@ -57,6 +58,7 @@ export function runGitDetailed(
 ): Promise<GitRunResult> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS;
   const maxBuffer = options.maxBuffer ?? DEFAULT_MAX_BUFFER;
+  const executable = options.executable ?? 'git';
   const signal = options.signal;
 
   if (signal?.aborted) {
@@ -96,7 +98,7 @@ export function runGitDetailed(
     }
 
     execFile(
-      'git',
+      executable,
       [...args],
       {
         cwd,
@@ -130,13 +132,17 @@ export function runGitDetailed(
           killed?: boolean;
         };
         const exitCode = typeof execError.code === 'number' ? execError.code : null;
-        const systemCode = typeof execError.code === 'string' ? execError.code : undefined;
+        const systemCode = !cancelled && !timedOut && typeof execError.code === 'string'
+          ? execError.code
+          : undefined;
 
         let message: string;
         if (cancelled) {
           message = 'Git command was cancelled.';
         } else if (timedOut) {
           message = `Git command timed out after ${timeoutMs}ms: git ${args[0] ?? ''}`.trim();
+        } else if (systemCode === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || /maxBuffer/i.test(execError.message)) {
+          message = execError.message || 'Git command output exceeded maxBuffer.';
         } else {
           const details = [cleanStderr.trim(), cleanStdout.trim()].filter(Boolean).join('\n');
           message = details || execError.message || 'Git command failed.';

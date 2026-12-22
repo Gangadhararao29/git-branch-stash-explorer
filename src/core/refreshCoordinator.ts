@@ -1,16 +1,18 @@
-import * as vscode from 'vscode';
+import type * as vscode from 'vscode';
 
 export type RefreshHandler = (repositoryPaths?: readonly string[]) => void;
 
 export class RefreshCoordinator implements vscode.Disposable {
-  private timer: ReturnType<typeof setTimeout> | undefined;
+  private debounceTimer: ReturnType<typeof setTimeout> | undefined;
+  private maxDelayTimer: ReturnType<typeof setTimeout> | undefined;
   private pendingPaths = new Set<string>();
   private refreshAll = false;
   private disposed = false;
 
   constructor(
     private readonly handler: RefreshHandler,
-    private readonly debounceMs = 150
+    private readonly debounceMs = 150,
+    private readonly maxDelayMs = 1000
   ) {}
 
   schedule(repositoryPath?: string): void {
@@ -26,19 +28,22 @@ export class RefreshCoordinator implements vscode.Disposable {
       this.pendingPaths.clear();
     }
 
-    if (this.timer) {
-      clearTimeout(this.timer);
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
     }
-    this.timer = setTimeout(() => {
+    this.debounceTimer = setTimeout(() => {
       this.flush();
     }, this.debounceMs);
+
+    if (!this.maxDelayTimer && this.maxDelayMs > 0) {
+      this.maxDelayTimer = setTimeout(() => {
+        this.flush();
+      }, this.maxDelayMs);
+    }
   }
 
   flush(): void {
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.timer = undefined;
-    }
+    this.clearTimers();
     if (this.disposed) {
       return;
     }
@@ -49,15 +54,23 @@ export class RefreshCoordinator implements vscode.Disposable {
     this.handler(paths);
   }
 
+  private clearTimers(): void {
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = undefined;
+    }
+    if (this.maxDelayTimer) {
+      clearTimeout(this.maxDelayTimer);
+      this.maxDelayTimer = undefined;
+    }
+  }
+
   dispose(): void {
     if (this.disposed) {
       return;
     }
     this.disposed = true;
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.timer = undefined;
-    }
+    this.clearTimers();
     this.pendingPaths.clear();
     this.refreshAll = false;
   }
