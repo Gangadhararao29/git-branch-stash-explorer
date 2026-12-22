@@ -1,4 +1,6 @@
+import * as path from 'path';
 import { runGit } from './gitRunner';
+import { assertNoGitOperationInProgress } from './gitState';
 
 export interface Branch {
   readonly name: string;
@@ -186,12 +188,29 @@ export class BranchService {
 
   async checkout(cwd: string, branch: Branch): Promise<void> {
     try {
+      await assertNoGitOperationInProgress(cwd, `checkout "${branch.name}"`);
+      if (!branch.isRemote) {
+        const worktreePath = await this.findCheckedOutWorktree(cwd, branch.name);
+        if (worktreePath && !this.isSamePath(worktreePath, cwd)) {
+          throw new Error(
+            `Branch "${branch.name}" is already checked out in another worktree (${worktreePath}).`
+          );
+        }
+      }
       await this.run(cwd, branch.isRemote
         ? ['checkout', '--track', branch.name]
         : ['checkout', branch.name]);
     } finally {
       this.invalidate(cwd);
     }
+  }
+
+  private isSamePath(a: string, b: string): boolean {
+    const normA = path.resolve(a);
+    const normB = path.resolve(b);
+    return process.platform === 'win32'
+      ? normA.toLowerCase() === normB.toLowerCase()
+      : normA === normB;
   }
 
   private async readBranchConfig(cwd: string, branchName: string, key: 'remote' | 'merge'): Promise<string | undefined> {
@@ -261,11 +280,22 @@ export class BranchService {
     }
   }
 
+  async pruneRemotes(cwd: string): Promise<string> {
+    try {
+      return await this.run(cwd, ['fetch', '--all', '--prune']);
+    } catch (error) {
+      throw new Error(`Could not prune stale remote branches: ${messageOf(error)}`);
+    } finally {
+      this.invalidate(cwd);
+    }
+  }
+
   async pull(cwd: string, branch: Branch): Promise<PullResult> {
     if (branch.isRemote) {
       throw new Error('Pull Latest is available only for local branches.');
     }
     try {
+      await assertNoGitOperationInProgress(cwd, `pull "${branch.name}"`);
       const current = await this.run(cwd, ['branch', '--show-current']);
       if (current === branch.name) {
         return await this.pullCurrentBranch(cwd, branch.name);
@@ -455,6 +485,7 @@ export class BranchService {
         throw new Error('Cannot merge the current branch into itself.');
       }
       await this.assertNoUnmergedFiles(cwd);
+      await assertNoGitOperationInProgress(cwd, `merge "${target.name}"`);
       await this.run(cwd, ['merge', '--', target.name]);
     } finally {
       this.invalidate(cwd);
@@ -471,6 +502,7 @@ export class BranchService {
         throw new Error('Cannot rebase the current branch onto itself.');
       }
       await this.assertNoUnmergedFiles(cwd);
+      await assertNoGitOperationInProgress(cwd, `rebase onto "${target.name}"`);
       await this.run(cwd, ['-c', 'rebase.autoStash=false', 'rebase', target.name]);
     } finally {
       this.invalidate(cwd);
@@ -511,10 +543,26 @@ export class BranchService {
     return { current, base, target: targetCommit };
   }
 
-  async create(cwd: string, name: string): Promise<void> {
+  async validateBranchName(cwd: string, name: string): Promise<boolean> {
+    if (!name.trim()) {
+      return false;
+    }
     try {
       await this.run(cwd, ['check-ref-format', '--branch', name]);
-      await this.run(cwd, ['checkout', '-b', name]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async create(cwd: string, name: string, startPoint?: string): Promise<void> {
+    try {
+      await assertNoGitOperationInProgress(cwd, `create branch "${name}"`);
+      await this.run(cwd, ['check-ref-format', '--branch', name]);
+      await this.run(
+        cwd,
+        startPoint ? ['checkout', '-b', name, startPoint] : ['checkout', '-b', name]
+      );
     } finally {
       this.invalidate(cwd);
     }

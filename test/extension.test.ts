@@ -119,6 +119,21 @@ suite('Extension activation', () => {
         await execute('checkoutBranch', await item('main'));
         assert.deepStrictEqual(checkouts, ['main'], 'Checkout must not switch through unrelated selections.');
 
+        const keepItem = await item('keep');
+        const mainItem = await item('main');
+        await vscode.commands.executeCommand('branchStashExplorer.handleBranchClick', keepItem);
+        assert.strictEqual(git(root, ['branch', '--show-current']), 'main', 'Single click must not checkout.');
+        await vscode.commands.executeCommand('branchStashExplorer.handleBranchClick', mainItem);
+        assert.strictEqual(git(root, ['branch', '--show-current']), 'main', 'Clicking another branch must not checkout.');
+        await vscode.commands.executeCommand('branchStashExplorer.handleBranchClick', keepItem);
+        await vscode.commands.executeCommand('branchStashExplorer.handleBranchClick', keepItem);
+        assert.strictEqual(git(root, ['branch', '--show-current']), 'keep', 'Double-clicking a branch must checkout.');
+        await vscode.commands.executeCommand('branchStashExplorer.handleBranchClick', await item('keep'));
+        await vscode.commands.executeCommand('branchStashExplorer.handleBranchClick', await item('keep'));
+        assert.deepStrictEqual(checkouts, ['main', 'keep'], 'Double-clicking current branch must be a no-op.');
+        await execute('checkoutBranch', await item('main'));
+        checkouts.length = 0;
+
         ui.inputs.push(' CREATED ');
         await execute('filterBranches');
         ui.inputs.push(undefined);
@@ -469,7 +484,11 @@ suite('Extension activation', () => {
     assert.ok(extension);
     await extension.activate();
 
-    const menus: readonly { command: string; when: string }[] = extension.packageJSON.contributes.menus['view/item/context'];
+    const menus: readonly { command: string; when: string; group?: string }[] = extension.packageJSON.contributes.menus['view/item/context'];
+    assert.ok(
+      !menus.some((entry) => entry.when.includes('view == branchExplorer') && entry.group?.startsWith('inline')),
+      'Branches must not render inline action icons on the right.'
+    );
     const commandsFor = (viewItem: string) => {
       const token = new RegExp(`\\b${viewItem}\\b`);
       return menus

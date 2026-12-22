@@ -33,9 +33,30 @@ export class StashService {
     return runGit(cwd, args);
   }
 
+  invalidate(cwd?: string): void {
+    if (!cwd) {
+      this.fileCountCache.clear();
+      return;
+    }
+    const prefix = `${cwd}\0`;
+    for (const key of this.fileCountCache.keys()) {
+      if (key.startsWith(prefix)) {
+        this.fileCountCache.delete(key);
+      }
+    }
+  }
+
   async list(cwd: string): Promise<Stash[]> {
     const output = await this.run(cwd, ['stash', 'list', '--format=%gd%x09%H%x09%gs']);
-    return parseStashes(output);
+    const stashes = parseStashes(output);
+    const prefix = `${cwd}\0`;
+    const activeKeys = new Set(stashes.map((stash) => `${prefix}${stash.hash}`));
+    for (const key of this.fileCountCache.keys()) {
+      if (key.startsWith(prefix) && !activeKeys.has(key)) {
+        this.fileCountCache.delete(key);
+      }
+    }
+    return stashes;
   }
 
   async getFileCounts(cwd: string, stashes: readonly Stash[]): Promise<ReadonlyMap<string, number>> {
@@ -88,6 +109,22 @@ export class StashService {
     return match;
   }
 
+  async create(
+    cwd: string,
+    options: { readonly message?: string; readonly includeUntracked?: boolean } = {}
+  ): Promise<boolean> {
+    const args: string[] = ['stash', 'push'];
+    if (options.includeUntracked) {
+      args.push('--include-untracked');
+    }
+    if (options.message?.trim()) {
+      args.push('-m', options.message.trim());
+    }
+    const output = await this.run(cwd, args);
+    this.invalidate(cwd);
+    return !/no local changes to save/i.test(output);
+  }
+
   async apply(cwd: string, stash: Stash): Promise<void> {
     const current = await this.resolve(cwd, stash);
     await this.run(cwd, ['stash', 'apply', current.ref]);
@@ -96,6 +133,7 @@ export class StashService {
   async pop(cwd: string, stash: Stash): Promise<void> {
     const current = await this.resolve(cwd, stash);
     await this.run(cwd, ['stash', 'pop', current.ref]);
+    this.fileCountCache.delete(`${cwd}\0${current.hash}`);
   }
 
   async show(cwd: string, stash: Stash): Promise<string> {

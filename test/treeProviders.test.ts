@@ -43,8 +43,12 @@ suite("Tree repository grouping", () => {
         ["origin/feature/search"],
       );
       provider.setFilter("no-matches");
-      assert.deepStrictEqual(await provider.getChildren(groups[0]), []);
-      assert.deepStrictEqual(await provider.getChildren(groups[1]), []);
+      const noLocal = await provider.getChildren(groups[0]);
+      const noRemote = await provider.getChildren(groups[1]);
+      assert.strictEqual(noLocal.length, 1);
+      assert.ok(noLocal[0] instanceof EmptyItem);
+      assert.strictEqual(noRemote.length, 1);
+      assert.ok(noRemote[0] instanceof EmptyItem);
       provider.setFilter("");
       assert.deepStrictEqual(
         (await provider.getChildren(groups[0])).map((item) => item.label),
@@ -138,7 +142,12 @@ suite("Tree repository grouping", () => {
       const target = branches[1];
       assert.ok(target instanceof BranchItem);
       assert.strictEqual(provider.getTreeItem(target), target);
-      assert.ok(String(target.description).includes("↑2 ↓1"));
+      assert.strictEqual(branches[0].description, "current");
+      assert.strictEqual(target.description, "↑2 ↓1");
+      assert.strictEqual(
+        target.command?.command,
+        "branchStashExplorer.handleBranchClick",
+      );
 
       const ids = branches.map((item) => item.id);
       assert.ok(ids.every(Boolean));

@@ -1,12 +1,13 @@
-import * as vscode from "vscode";
-import { AheadBehind, BranchService } from "../git/branchService";
+import * as path from 'path';
+import * as vscode from 'vscode';
+import { AheadBehind, Branch, BranchService } from '../git/branchService';
 import {
   BranchGroupItem,
   BranchItem,
   EmptyItem,
   ErrorItem,
-  RepositoryItem,
-} from "./treeItems";
+  RepositoryItem
+} from './treeItems';
 
 export type BranchTreeItem =
   | RepositoryItem
@@ -20,11 +21,9 @@ export class BranchTreeProvider implements vscode.TreeDataProvider<BranchTreeIte
   readonly onDidChangeTreeData = this.changed.event;
   private repositories: readonly string[] = [];
   private generation = 0;
-  private readonly countResults = new Map<
-    string,
-    ReadonlyMap<string, AheadBehind>
-  >();
-  private filterText = "";
+  private readonly countResults = new Map<string, ReadonlyMap<string, AheadBehind>>();
+  private readonly branchListCache = new Map<string, Promise<Branch[]>>();
+  private filterText = '';
 
   constructor(private readonly service: BranchService) {}
 
@@ -45,6 +44,7 @@ export class BranchTreeProvider implements vscode.TreeDataProvider<BranchTreeIte
   refresh(): void {
     this.generation++;
     this.countResults.clear();
+    this.branchListCache.clear();
     this.changed.fire(undefined);
   }
 
@@ -52,11 +52,23 @@ export class BranchTreeProvider implements vscode.TreeDataProvider<BranchTreeIte
     return item;
   }
 
+  private getBranches(repositoryPath: string): Promise<Branch[]> {
+    const cached = this.branchListCache.get(repositoryPath);
+    if (cached) {
+      return cached;
+    }
+    const promise = this.service.list(repositoryPath);
+    this.branchListCache.set(repositoryPath, promise);
+    void promise.catch(() => {
+      if (this.branchListCache.get(repositoryPath) === promise) {
+        this.branchListCache.delete(repositoryPath);
+      }
+    });
+    return promise;
+  }
+
   async getChildren(element?: BranchTreeItem): Promise<BranchTreeItem[]> {
-    if (
-      element instanceof RepositoryItem &&
-      element.kind !== "branchRepository"
-    ) {
+    if (element instanceof RepositoryItem && element.kind !== 'branchRepository') {
       return [];
     }
 
@@ -68,19 +80,40 @@ export class BranchTreeProvider implements vscode.TreeDataProvider<BranchTreeIte
           : undefined;
 
     if (repositoryPath !== undefined) {
-      return [
-        new BranchGroupItem(repositoryPath, false),
-        new BranchGroupItem(repositoryPath, true),
-      ];
+      try {
+        const allBranches = await this.getBranches(repositoryPath);
+        const filtered = this.filterText
+          ? allBranches.filter((b) => b.name.toLocaleLowerCase().includes(this.filterText))
+          : allBranches;
+        const localCount = filtered.filter((b) => !b.isRemote).length;
+        const remoteCount = filtered.filter((b) => b.isRemote).length;
+        return [
+          new BranchGroupItem(repositoryPath, false, localCount),
+          new BranchGroupItem(repositoryPath, true, remoteCount)
+        ];
+      } catch (error) {
+        return [new ErrorItem(`Unable to load branches: ${String(error)}`)];
+      }
     }
+
     if (element instanceof BranchGroupItem) {
       try {
-        const branches = (await this.service.list(element.repositoryPath))
+        const allBranches = await this.getBranches(element.repositoryPath);
+        const filtered = allBranches
           .filter((branch) => branch.isRemote === element.isRemote)
-          .filter((branch) =>
-            branch.name.toLocaleLowerCase().includes(this.filterText),
-          )
-          .map((branch) => new BranchItem(element.repositoryPath, branch));
+          .filter((branch) => branch.name.toLocaleLowerCase().includes(this.filterText));
+
+        if (filtered.length === 0) {
+          return [
+            new EmptyItem(
+              this.filterText
+                ? `No matching ${element.isRemote ? 'remote' : 'local'} branches`
+                : `No ${element.isRemote ? 'remote' : 'local'} branches`
+            )
+          ];
+        }
+
+        const branches = filtered.map((branch) => new BranchItem(element.repositoryPath, branch));
         if (!element.isRemote) {
           const cachedCounts = this.countResults.get(element.repositoryPath);
           if (cachedCounts) {
@@ -100,13 +133,9 @@ export class BranchTreeProvider implements vscode.TreeDataProvider<BranchTreeIte
                   this.changed.fire(item);
                 }
               },
-              (error: unknown) => {
-                if (generation === this.generation) {
-                  void vscode.window.showWarningMessage(
-                    `Could not calculate branch ahead/behind counts: ${String(error)}`,
-                  );
-                }
-              },
+              () => {
+                // Background ahead/behind metadata failures should not spam notifications.
+              }
             );
           }
         }
@@ -115,20 +144,36 @@ export class BranchTreeProvider implements vscode.TreeDataProvider<BranchTreeIte
         return [new ErrorItem(`Unable to load branches: ${String(error)}`)];
       }
     }
+
     if (element) {
       return [];
     }
+
     if (this.repositories.length === 0) {
-      return [new EmptyItem("No Git repositories found")];
+      return [
+        new EmptyItem(
+          'No Git repositories found',
+          'Open a folder or workspace containing a Git repository.'
+        )
+      ];
     }
-    return this.repositories.map(
-      (path) =>
-        new RepositoryItem(
-          path,
-          path.split(/[\\/]/).pop() || path,
-          "branchRepository",
-        ),
-    );
+
+    const nameCounts = new Map<string, number>();
+    for (const repoPath of this.repositories) {
+      const name = path.basename(repoPath) || repoPath;
+      nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+    }
+
+    return this.repositories.map((repoPath) => {
+      const name = path.basename(repoPath) || repoPath;
+      const duplicateName = (nameCounts.get(name) ?? 0) > 1;
+      return new RepositoryItem(
+        repoPath,
+        name,
+        'branchRepository',
+        duplicateName ? repoPath : undefined
+      );
+    });
   }
 
   dispose(): void {
