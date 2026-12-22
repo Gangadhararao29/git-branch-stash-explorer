@@ -32,15 +32,22 @@ export class RepositoryManager implements vscode.Disposable {
   }
 
   getRepositoryPaths(): string[] {
-    return [...this.contexts.keys()];
+    return [...this.contexts.values()].map(context => context.rootPath);
   }
 
   getRepository(rootPath: string): GitRepository | undefined {
-    return this.contexts.get(rootPath)?.repository ?? this.api.getRepository(vscode.Uri.file(rootPath)) ?? undefined;
+    const context = this.contexts.get(this.normalizeRoot(rootPath));
+    return context?.repository ?? this.api.getRepository(vscode.Uri.file(rootPath)) ?? undefined;
   }
 
   getContext(rootPath: string): RepositoryContext | undefined {
-    return this.contexts.get(rootPath);
+    return this.contexts.get(this.normalizeRoot(rootPath));
+  }
+
+  private normalizeRoot(rootPath: string): string {
+    return process.platform === 'win32'
+      ? path.normalize(rootPath).toLowerCase()
+      : path.normalize(rootPath);
   }
 
   private addRepository(repository: GitRepository): void {
@@ -48,34 +55,36 @@ export class RepositoryManager implements vscode.Disposable {
       return;
     }
     const root = repository.rootUri.fsPath;
-    if (this.contexts.has(root)) {
+    const key = this.normalizeRoot(root);
+    if (this.contexts.has(key)) {
       return;
     }
 
     const context = new RepositoryContext(root, repository);
-    this.contexts.set(root, context);
+    this.contexts.set(key, context);
 
     context.track(
       repository.state.onDidChange(() => {
-        this.refreshCoordinator.schedule(root);
+        this.refreshCoordinator.schedule(context.rootPath);
       })
     );
 
     void this.attachMetadataWatchers(context);
     this.repositoriesChanged.fire(this.getRepositoryPaths());
-    this.refreshCoordinator.schedule(root);
+    this.refreshCoordinator.schedule(context.rootPath);
   }
 
   private removeRepository(repository: GitRepository): void {
-    const root = repository.rootUri.fsPath;
-    const context = this.contexts.get(root);
+    const key = this.normalizeRoot(repository.rootUri.fsPath);
+    const context = this.contexts.get(key);
     if (!context) {
       return;
     }
-    this.contexts.delete(root);
+
+    this.contexts.delete(key);
     context.dispose();
     this.repositoriesChanged.fire(this.getRepositoryPaths());
-    this.refreshCoordinator.schedule(root);
+    this.refreshCoordinator.schedule(context.rootPath);
   }
 
   private async attachMetadataWatchers(context: RepositoryContext): Promise<void> {
@@ -85,7 +94,7 @@ export class RepositoryManager implements vscode.Disposable {
         '--absolute-git-dir',
         '--git-common-dir'
       ]);
-      if (this.disposed || context.isDisposed || this.contexts.get(context.rootPath) !== context) {
+      if (this.disposed || context.isDisposed || this.contexts.get(this.normalizeRoot(context.rootPath)) !== context) {
         return;
       }
 

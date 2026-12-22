@@ -61,11 +61,15 @@ export class StashTreeProvider implements vscode.TreeDataProvider<StashTreeItem>
   private getOrFetchFileCounts(
     repositoryPath: string,
     stashes: readonly Stash[],
-    generation: number
+    generation: number,
+    onCounts?: (counts: ReadonlyMap<string, number>) => void
   ): Promise<ReadonlyMap<string, number>> {
     const requestKey = `${repositoryPath}\0${this.filterText}`;
     const existing = this.pendingCountRequests.get(requestKey);
     if (existing) {
+      if (onCounts) {
+        void existing.then(onCounts);
+      }
       return existing;
     }
     const request = this.service.getFileCounts(repositoryPath, stashes).then(
@@ -75,6 +79,7 @@ export class StashTreeProvider implements vscode.TreeDataProvider<StashTreeItem>
         }
         if (generation === this.generation) {
           this.countResults.set(repositoryPath, counts);
+          onCounts?.(counts);
         }
         return counts;
       },
@@ -131,18 +136,15 @@ export class StashTreeProvider implements vscode.TreeDataProvider<StashTreeItem>
           }
         } else if (filteredStashes.length > 0) {
           const generation = this.generation;
-          void this.getOrFetchFileCounts(repositoryPath, filteredStashes, generation).then(
+          void this.getOrFetchFileCounts(
+            repositoryPath,
+            filteredStashes,
+            generation,
             (counts) => {
-              if (generation !== this.generation) {
-                return;
-              }
               for (const item of items) {
                 item.updateFileCount(counts.get(item.stash.hash));
                 this.changed.fire(item);
               }
-            },
-            () => {
-              // Ignore background file-count failures.
             }
           );
         }

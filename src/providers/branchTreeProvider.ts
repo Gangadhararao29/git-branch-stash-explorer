@@ -52,10 +52,14 @@ export class BranchTreeProvider implements vscode.TreeDataProvider<BranchTreeIte
 
   private getOrFetchAheadBehind(
     repositoryPath: string,
-    generation: number
+    generation: number,
+    onCounts?: (counts: ReadonlyMap<string, AheadBehind>) => void
   ): Promise<ReadonlyMap<string, AheadBehind>> {
     const existing = this.pendingCountRequests.get(repositoryPath);
     if (existing) {
+      if (onCounts) {
+        void existing.then(onCounts);
+      }
       return existing;
     }
     const request = this.service.getAheadBehind(repositoryPath).then(
@@ -65,6 +69,7 @@ export class BranchTreeProvider implements vscode.TreeDataProvider<BranchTreeIte
         }
         if (generation === this.generation) {
           this.countResults.set(repositoryPath, counts);
+          onCounts?.(counts);
         }
         return counts;
       },
@@ -159,18 +164,14 @@ export class BranchTreeProvider implements vscode.TreeDataProvider<BranchTreeIte
             }
           } else {
             const generation = this.generation;
-            void this.getOrFetchAheadBehind(element.repositoryPath, generation).then(
+            void this.getOrFetchAheadBehind(
+              element.repositoryPath,
+              generation,
               (counts) => {
-                if (generation !== this.generation) {
-                  return;
-                }
                 for (const item of branches) {
                   item.updateAheadBehind(counts.get(item.branch.name));
                   this.changed.fire(item);
                 }
-              },
-              () => {
-                // Background ahead/behind metadata failures should not spam notifications.
               }
             );
           }
