@@ -60,6 +60,12 @@ Install **Node.js 20.19+** and Git, run `npm install`, then press **F5** in VS C
 
 Install the resulting VSIX using **Extensions: Install from VSIX...** in the Command Palette.
 
+## Releases
+
+Releases are published automatically to [GitHub Releases](https://github.com/Gangadhararao29/git-branch-stash-explorer/releases).
+Each release includes a version-matched VSIX named `git-branch-stash-explorer-vMAJOR.MINOR.PATCH.vsix`.
+The latest release and changelog are maintained by the automated release workflow after quality validation passes.
+
 ## License
 
 [MIT](LICENSE). Extension publisher: `ChanduGangadhararao`.

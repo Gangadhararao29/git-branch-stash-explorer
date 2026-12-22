@@ -1,47 +1,131 @@
-name: Build and update release
+name: Automated release
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      release_type:
+        description: Semantic version increment
+        required: true
+        default: patch
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
 
 permissions:
   contents: write
 
 concurrency:
   group: release
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
-  build:
+  release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
         with:
-          node-version: 20
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
           cache: npm
 
-      - run: npm ci
+      - name: Install dependencies
+        run: npm ci
 
-      # Real-Git service tests (no VS Code host needed)
-      - run: npm test
+      - name: Run unit tests
+        run: npm test
 
-      - name: Package VSIX
-        run: npx @vscode/vsce package -o git-branch-stash-explorer.vsix
+      - name: Run Extension Host tests
+        run: xvfb-run -a npm run vscode-test
 
-      - name: Create or update release
+      - name: Compile
+        run: npm run compile
+
+      - name: Validate release version calculation
+        run: node scripts/release.js --self-test
+
+      - name: Fetch remote tags and calculate release
+        id: release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
-          VERSION=$(node -p "require('./package.json').version")
-          TAG="v$VERSION"
+          RELEASE_TYPE="${{ github.event_name == 'workflow_dispatch' && inputs.release_type || 'patch' }}"
+          node scripts/release.js --release-type "$RELEASE_TYPE"
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" git-branch-stash-explorer.vsix --clobber
+      - name: Commit release metadata
+        if: steps.release.outputs.should_commit == 'true' && steps.release.outputs.skip_release != 'true'
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json package-lock.json CHANGELOG.md
+          git diff --cached --quiet && exit 0
+          git commit -m "chore(release): $TAG [skip ci]"
+          git push origin HEAD:main
+
+      - name: Create and push annotated release tag
+        if: steps.release.outputs.skip_release != 'true'
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          git fetch --tags --force --prune
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "Tag $TAG already exists; reusing it."
+            exit 0
+          fi
+          git tag -a "$TAG" -m "Release $TAG"
+          git push origin "refs/tags/$TAG"
+
+      - name: Package version-matched VSIX
+        if: steps.release.outputs.skip_release != 'true'
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          npm run package -- -o "git-branch-stash-explorer-$TAG.vsix"
+          test -f "git-branch-stash-explorer-$TAG.vsix"
+          unzip -p "git-branch-stash-explorer-$TAG.vsix" extension/package.json > /tmp/vsix-package.json
+          PACKAGE_VERSION=$(node -p "require('/tmp/vsix-package.json').version")
+          test "$PACKAGE_VERSION" = "$VERSION"
+          echo "Verified VSIX internal version $PACKAGE_VERSION"
+
+      - name: Upload VSIX workflow artifact
+        if: steps.release.outputs.skip_release != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: git-branch-stash-explorer-${{ steps.release.outputs.tag }}
+          path: git-branch-stash-explorer-${{ steps.release.outputs.tag }}.vsix
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: steps.release.outputs.skip_release != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.release.outputs.tag }}
+          VERSION: ${{ steps.release.outputs.version }}
+          ARTIFACT: git-branch-stash-explorer-${{ steps.release.outputs.tag }}.vsix
+        run: |
+          if gh release view "$TAG" --json isDraft >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --title "Release $TAG" \
+              --notes-file release-notes.md
+            gh release upload "$TAG" "$ARTIFACT" --clobber
           else
-            gh release create "$TAG" git-branch-stash-explorer.vsix \
+            gh release create "$TAG" "$ARTIFACT" \
               --target "$GITHUB_SHA" \
-              --title "$TAG" \
-              --notes "Automated build from main"
+              --title "Release $TAG" \
+              --notes-file release-notes.md
           fi
